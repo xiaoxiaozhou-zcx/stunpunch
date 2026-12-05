@@ -1118,7 +1118,7 @@ static void auto_probe_close(struct auto_probe *p)
 
 static void auto_probe_finish(struct auto_probe *p, time_t now)
 {
-	int interval = p->last_good > 0 ? p->last_good / 3 : g_interval;
+	int interval = p->last_good > 0 ? p->last_good / 3 : AUTO_MIN_INTERVAL;
 
 	auto_probe_close(p);
 	interval = auto_clamp_interval(interval);
@@ -1245,10 +1245,10 @@ static void auto_probe_begin(struct auto_probe *p, time_t now)
 	char err[128] = "";
 
 	auto_probe_close(p);
-	p->gap = AUTO_START_INTERVAL;
+	p->gap = 0;
 	p->last_good = 0;
 	p->base_port = 0;
-	p->next = now;
+	p->next = now + AUTO_START_INTERVAL;
 	p->server[0] = '\0';
 	p->last_error[0] = '\0';
 	p->state = 1;
@@ -1293,7 +1293,7 @@ static void auto_probe_begin(struct auto_probe *p, time_t now)
 				 g_servers[p->srv_idx].host,
 				 g_servers[p->srv_idx].port);
 	}
-	p->next = now + p->gap;
+	p->next = now + AUTO_START_INTERVAL;
 	logmsg("auto keepalive %s: probing %s, base port %u",
 	       p->proto == PROTO_UDP ? "udp" : "tcp", p->server, p->base_port);
 }
@@ -1312,6 +1312,9 @@ static void auto_probe_tick(struct auto_probe *p, time_t now)
 	}
 	if (p->state != 1 || now < p->next)
 		return;
+
+	if (p->gap == 0)
+		p->gap = AUTO_START_INTERVAL;
 
 	int rc = p->proto == PROTO_UDP ?
 		auto_udp_query(p, &port, err, sizeof(err)) :
