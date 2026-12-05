@@ -9,7 +9,7 @@ on:
 
 env:
   # ImmortalWrt SDK base; adjust when targeting another distro/version
-  SDK_BASE: https://downloads.immortalwrt.org/releases/24.10/targets
+  SDK_BASE: https://downloads.immortalwrt.org/releases/25.12/targets
 
 jobs:
   build:
@@ -67,16 +67,16 @@ jobs:
       - name: Collect artifacts
         run: |
           mkdir -p output
-          find sdk/bin/packages -name 'stunpunch*.ipk' -exec cp {} output/ \;
+          find sdk/bin/packages -name 'stunpunch*.apk' -exec cp {} output/ \;
           ls -la output
 
       - uses: actions/upload-artifact@v4
         with:
           name: stunpunch-${{ matrix.target }}-${{ matrix.subtarget }}
-          path: output/*.ipk
+          path: output/*.apk
 
   release:
-    name: attach ipk to release
+    name: attach apk to release
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -89,5 +89,5 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.ipk
+          files: dist/*.apk
           generate_release_notes: true

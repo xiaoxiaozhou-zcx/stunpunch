@@ -41,7 +41,7 @@ luci-app-stunpunch/
 │   └── usr/share/
 │       ├── luci/menu.d/luci-app-stunpunch.json
 │       └── rpcd/acl.d/luci-app-stunpunch.json
-└── .github/workflows/build.yml  # SDK 多架构自动编译 ipk
+└── .github/workflows/build.yml  # SDK 多架构自动编译 apk
 ```
 
 - **守护进程语言：Go（静态交叉编译）** —— 借鉴 lucky 的 STUN 实现思路，单二进制、并发模型好、跨架构编译方便；体积累计 ~2–4MB（upx 后更小）。备选：C（更省内存但开发慢）。
@@ -58,7 +58,7 @@ luci-app-stunpunch/
 | **M2** | STUN 客户端核心：Binding 请求、公网映射获取、NAT 类型检测算法 | `stunpunchd` 单测通过 | 1–2d |
 | **M3** | 穿透引擎：UDP 保活打洞、多规则并发、fw4 转发规则注入/清理 | 真机穿透成功 | 1–2d |
 | **M4** | LuCI 界面：规则管理、状态页、日志、简易/定制模式 | 完整 UI | 1d |
-| **M5** | 打包 + GitHub Actions（x86_64/aarch64/armv7 SDK 编译 ipk） | Release 自动出包 | 0.5d |
+| **M5** | 打包 + GitHub Actions（x86_64/aarch64/armv7 SDK 编译 apk） | Release 自动出包 | 0.5d |
 | **M6** | 测试：cone NAT 实测、断线重连、开机自启、规则热更新 | 测试记录 | 1d |
 | **M7** | 开源发布：README（原理图+用法）、LICENSE、Issue 模板、v1.0 tag | GitHub 公开仓库 | 0.5d |
 
@@ -104,7 +104,7 @@ luci-app-stunpunch/
 - [x] C 代码编译：gcc -Wall 通过 ✅
 - [ ] 守护进程端到端（保活+状态JSON）
 - [ ] LuCI 页面渲染
-- [ ] ipk 打包安装
+- [ ] apk 打包安装
 - [ ] 真机打洞穿透
 
 ### 已知限制

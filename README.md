@@ -36,13 +36,13 @@ stunpunch/
 
 ## 安装
 
-### 直接安装 ipk（aarch64）
+### 直接安装 apk（aarch64）
 
-从 [Releases](../../releases) 下载对应架构的 `stunpunch_*.ipk` 与 `luci-app-stunpunch_*.ipk`：
+从 [Releases](../../releases) 下载对应架构的 apk 包：
 
 ```sh
-opkg update
-opkg install ./stunpunch_*.ipk ./luci-app-stunpunch_*.ipk
+apk update
+apk add --allow-untrusted ./stunpunch-*.apk ./luci-app-stunpunch-*.apk
 ```
 
 ### 从源码编译（ImmortalWrt / OpenWrt SDK）
