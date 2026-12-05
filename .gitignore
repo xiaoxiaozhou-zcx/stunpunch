@@ -1,6 +1,8 @@
 *.o
 stunpunchd
 tests/.tmp/
+tests/.tmp-upnp/
+__pycache__/
 dist/
 *.apk
 *.ipk

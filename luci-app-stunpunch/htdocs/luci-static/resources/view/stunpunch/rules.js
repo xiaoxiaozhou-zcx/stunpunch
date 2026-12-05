@@ -115,6 +115,18 @@ return view.extend({
 		});
 		o.description = _('Leave empty to use the default route. The list contains the Linux network interfaces; for PPPoE choose the pppoe-wan device. This is needed for multi-WAN setups to send STUN traffic out the right line.');
 
+		o = s.option(form.Flag, 'upnp', _('Ask Upstream UPnP for a Mapping'));
+		o.default = '0';
+		o.rmempty = false;
+		o.description = _('Use the UPnP IGD (usually the upstream optical modem or router) to open the external port. Select the interface that reaches it above. This only works when UPnP is enabled on the upstream device; it does not require STUN and is the practical option for TCP behind a second NAT.');
+
+		o = s.option(form.Value, 'upnp_ext_port', _('External Port (optional)'));
+		o.datatype = 'port';
+		o.rmempty = true;
+		o.placeholder = 'same as channel port';
+		o.depends('upnp', '1');
+		o.description = _('External port requested from the upstream IGD. Leave empty to use the channel port.');
+
 		return m.render();
 	}
 });

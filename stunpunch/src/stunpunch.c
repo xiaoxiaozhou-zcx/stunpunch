@@ -37,8 +37,11 @@
 
 #define _GNU_SOURCE
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -49,6 +52,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -56,7 +60,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define STUNPUNCH_VERSION "1.1.0"
+#define STUNPUNCH_VERSION "1.2.0"
 
 #define STUN_MAGIC          0x2112A442u
 #define STUN_BINDING_REQ    0x0001
@@ -90,6 +94,26 @@ struct peer {
 	uint64_t rx, tx;
 };
 
+struct upnp_info {
+	int enabled;
+	int state;		/* 0 idle, 1 probing, 2 mapped, 3 error */
+	char local_ip[INET_ADDRSTRLEN];
+	char gateway[INET_ADDRSTRLEN];
+	char desc_url[256];
+	char ctrl_url[1024];
+	char service[128];
+	char external_ip[INET_ADDRSTRLEN];
+	uint16_t external_port;
+	uint16_t internal_port;
+	int lease;
+	time_t mapped_at;
+	time_t expires_at;
+	time_t next_renew;
+	time_t retry_at;
+	time_t last_renew;
+	char last_error[160];
+};
+
 struct conn {			/* TCP relay connection */
 	int in_use;
 	struct rule *rule;	/* owning rule (for traffic counters) */
@@ -111,6 +135,9 @@ struct rule {
 	int forward;		/* relay traffic to the target (1) or only keep the mapping (0) */
 	char bind_ip[64];	/* optional source address (multi-WAN) */
 	char bind_device[32];	/* optional interface (multi-WAN) */
+	int upnp_enabled;	/* ask the upstream IGD for a port mapping */
+	uint16_t upnp_ext_port;	/* external port; 0 means listen_port */
+	struct upnp_info *upnp;	/* allocated only when upnp_enabled */
 	char target_host[128];
 	uint16_t target_port;
 	struct sockaddr_in target;
@@ -793,6 +820,893 @@ static void nat_detect(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* UPnP IGD client                                                     */
+/*                                                                     */
+/* Minimal, dependency-free UPnP client used for the second WAN case:  */
+/* discover the upstream InternetGatewayDevice with SSDP, read its     */
+/* description, then AddPortMapping/DeletePortMapping over SOAP.       */
+/* ------------------------------------------------------------------ */
+
+#define UPNP_SSDP_TIMEOUT_MS 2200
+#define UPNP_HTTP_TIMEOUT_MS 2600
+#define UPNP_LEASE_SECONDS   3600
+#define UPNP_RETRY_SECONDS   120
+
+struct upnp_url {
+	char host[64];
+	uint16_t port;
+	char path[256];
+};
+
+static int upnp_parse_url(const char *url, struct upnp_url *u)
+{
+	const char *p, *end;
+	size_t n;
+
+	if (!url || strncasecmp(url, "http://", 7) != 0)
+		return -1;
+
+	p = url + 7;
+	end = p;
+	while (*end && *end != '/' && *end != '?' && *end != ':')
+		end++;
+	n = (size_t)(end - p);
+	if (!n || n >= sizeof(u->host))
+		return -1;
+	memcpy(u->host, p, n);
+	u->host[n] = '\0';
+
+	u->port = 80;
+	if (*end == ':') {
+		char *q;
+		long port = strtol(end + 1, &q, 10);
+		if (port < 1 || port > 65535 || q == end + 1)
+			return -1;
+		u->port = (uint16_t)port;
+		end = q;
+	}
+
+	if (*end == '/')
+		snprintf(u->path, sizeof(u->path), "%s", end);
+	else if (*end == '?')
+		snprintf(u->path, sizeof(u->path), "/%s", end);
+	else
+		snprintf(u->path, sizeof(u->path), "/");
+	return 0;
+}
+
+static int upnp_append(char *out, size_t outlen, size_t *used,
+		       const char *text)
+{
+	size_t n = strlen(text);
+
+	if (*used + n >= outlen)
+		return -1;
+	memcpy(out + *used, text, n);
+	*used += n;
+	out[*used] = '\0';
+	return 0;
+}
+
+static int upnp_url_join(const char *base, const char *rel, char *out,
+			 size_t outlen)
+{
+	struct upnp_url b;
+	char dir[128], port[8], *slash;
+	size_t used = 0;
+
+	if (!rel || !rel[0])
+		return -1;
+	if (strncasecmp(rel, "http://", 7) == 0) {
+		if (strlen(rel) >= outlen)
+			return -1;
+		memcpy(out, rel, strlen(rel) + 1);
+		return 0;
+	}
+	if (upnp_parse_url(base, &b) < 0)
+		return -1;
+	snprintf(port, sizeof(port), "%u", b.port);
+	out[0] = '\0';
+	if (upnp_append(out, outlen, &used, "http://") < 0 ||
+	    upnp_append(out, outlen, &used, b.host) < 0 ||
+	    upnp_append(out, outlen, &used, ":") < 0 ||
+	    upnp_append(out, outlen, &used, port) < 0)
+		return -1;
+	if (rel[0] == '/')
+		return upnp_append(out, outlen, &used, rel);
+
+	snprintf(dir, sizeof(dir), "%.127s", b.path);
+	slash = strrchr(dir, '/');
+	if (slash)
+		slash[1] = '\0';
+	else
+		snprintf(dir, sizeof(dir), "/");
+	if (upnp_append(out, outlen, &used, dir) < 0 ||
+	    upnp_append(out, outlen, &used, rel) < 0)
+		return -1;
+	return 0;
+}
+
+static int upnp_send_all(int fd, const char *buf, size_t len, int timeout_ms)
+{
+	long long deadline = now_ms() + timeout_ms;
+
+	while (len) {
+		ssize_t n = send(fd, buf, len, MSG_DONTWAIT);
+		if (n > 0) {
+			buf += n;
+			len -= (size_t)n;
+			continue;
+		}
+		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+			struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+			long long left = deadline - now_ms();
+			if (left <= 0 || poll(&pfd, 1, (int)left) <= 0)
+				return -1;
+			continue;
+		}
+		return -1;
+	}
+	return 0;
+}
+
+/*
+ * Perform one HTTP request.  The response buffer includes headers; callers
+ * use upnp_http_body() to find the XML payload.  The connection is closed
+ * after the response, which is how IGDs normally behave anyway.
+ */
+static char *upnp_http_request(const char *url, const char *method,
+			       const char *content_type, const char *soap_action,
+			       const char *body, int timeout_ms, int *status_out,
+			       char *err, size_t errlen)
+{
+	struct upnp_url u;
+	struct sockaddr_in addr;
+	struct pollfd pfd;
+	char req[1024], *resp = NULL;
+	size_t body_len = body ? strlen(body) : 0;
+	int fd = -1, status = 0;
+	long long deadline;
+
+	if (upnp_parse_url(url, &u) < 0) {
+		snprintf(err, errlen, "invalid URL %s", url ? url : "(null)");
+		return NULL;
+	}
+
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons(u.port);
+	if (inet_pton(AF_INET, u.host, &addr.sin_addr) != 1) {
+		snprintf(err, errlen, "invalid UPnP host %s", u.host);
+		return NULL;
+	}
+
+	fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0) {
+		snprintf(err, errlen, "socket: %s", strerror(errno));
+		return NULL;
+	}
+	set_nonblock(fd);
+	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 &&
+	    errno != EINPROGRESS) {
+		snprintf(err, errlen, "connect %s:%u: %s", u.host, u.port,
+			 strerror(errno));
+		close(fd);
+		return NULL;
+	}
+	pfd.fd = fd;
+	pfd.events = POLLOUT;
+	if (poll(&pfd, 1, timeout_ms) <= 0) {
+		snprintf(err, errlen, "connect %s:%u: timeout", u.host, u.port);
+		close(fd);
+		return NULL;
+	}
+	{
+		int soerr = 0;
+		socklen_t sl = sizeof(soerr);
+		getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &sl);
+		if (soerr) {
+			snprintf(err, errlen, "connect %s:%u: %s", u.host, u.port,
+				 strerror(soerr));
+			close(fd);
+			return NULL;
+		}
+	}
+
+	if (body && content_type && soap_action)
+		snprintf(req, sizeof(req),
+			 "%s %s HTTP/1.1\r\n"
+			 "Host: %s:%u\r\n"
+			 "Connection: close\r\n"
+			 "Content-Type: %s\r\n"
+			 "SOAPAction: \"%s\"\r\n"
+			 "Content-Length: %zu\r\n"
+			 "\r\n",
+			 method, u.path, u.host, u.port, content_type,
+			 soap_action, body_len);
+	else
+		snprintf(req, sizeof(req),
+			 "%s %s HTTP/1.1\r\n"
+			 "Host: %s:%u\r\n"
+			 "Connection: close\r\n"
+			 "\r\n",
+			 method, u.path, u.host, u.port);
+
+	if (upnp_send_all(fd, req, strlen(req), timeout_ms) < 0 ||
+	    (body && upnp_send_all(fd, body, body_len, timeout_ms) < 0)) {
+		snprintf(err, errlen, "send to %s:%u failed", u.host, u.port);
+		close(fd);
+		return NULL;
+	}
+
+	resp = malloc(32768);
+	if (!resp) {
+		snprintf(err, errlen, "out of memory");
+		close(fd);
+		return NULL;
+	}
+	memset(resp, 0, 32768);
+	deadline = now_ms() + timeout_ms;
+	{
+		size_t total = 0;
+		while (total < 32767) {
+			ssize_t n;
+			long long left = deadline - now_ms();
+			if (left <= 0)
+				break;
+			pfd.fd = fd;
+			pfd.events = POLLIN;
+			if (poll(&pfd, 1, (int)left) <= 0)
+				break;
+			n = recv(fd, resp + total, 32767 - total, MSG_DONTWAIT);
+			if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+				continue;
+			if (n <= 0)
+				break;
+			total += (size_t)n;
+		}
+		resp[total] = '\0';
+	}
+
+	close(fd);
+	{
+		char *sp = strchr(resp, ' ');
+		if (sp)
+			status = atoi(sp + 1);
+	}
+	if (status_out)
+		*status_out = status;
+	if (!status) {
+		snprintf(err, errlen, "no HTTP response from %s:%u", u.host, u.port);
+		free(resp);
+		return NULL;
+	}
+	return resp;
+}
+
+static char *upnp_http_body(char *resp)
+{
+	char *p = strstr(resp, "\r\n\r\n");
+	char *body;
+
+	if (!p)
+		p = strstr(resp, "\n\n");
+	if (!p)
+		return NULL;
+	body = p + (p[0] == '\r' ? 4 : 2);
+	return body;
+}
+
+static const char *upnp_xml_value_range(const char *start, const char *end,
+					const char *tag, char *out,
+					size_t outlen)
+{
+	char open[64], close[64];
+	const char *p, *q;
+	size_t n;
+
+	snprintf(open, sizeof(open), "<%s", tag);
+	snprintf(close, sizeof(close), "</%s>", tag);
+	p = start;
+	while ((p = strstr(p, open)) && p < end) {
+		p += strlen(open);
+		while (p < end && (*p == ' ' || *p == '\t' ||
+				   *p == '\r' || *p == '\n'))
+			p++;
+		if (p >= end || *p != '>')
+			continue;
+		p++;
+		q = strstr(p, close);
+		if (!q || q > end)
+			return NULL;
+		n = (size_t)(q - p);
+		if (n >= outlen)
+			n = outlen - 1;
+		memcpy(out, p, n);
+		out[n] = '\0';
+		while (n && (out[n - 1] == ' ' || out[n - 1] == '\t' ||
+			     out[n - 1] == '\r' || out[n - 1] == '\n'))
+			out[--n] = '\0';
+		return out;
+	}
+	return NULL;
+}
+
+static const char *upnp_xml_value(const char *xml, const char *tag,
+				  char *out, size_t outlen)
+{
+	return upnp_xml_value_range(xml, xml + strlen(xml), tag, out, outlen);
+}
+
+static void upnp_xml_escape(char *dst, size_t dstlen, const char *src)
+{
+	size_t j = 0;
+
+	for (; src && *src && j + 1 < dstlen; src++) {
+		const char *rep = NULL;
+		switch (*src) {
+		case '&': rep = "&amp;"; break;
+		case '<': rep = "&lt;"; break;
+		case '>': rep = "&gt;"; break;
+		case '"': rep = "&quot;"; break;
+		case '\'': rep = "&apos;"; break;
+		default: break;
+		}
+		if (rep) {
+			size_t n = strlen(rep);
+			if (j + n >= dstlen)
+				break;
+			memcpy(dst + j, rep, n);
+			j += n;
+		} else {
+			dst[j++] = *src;
+		}
+	}
+	dst[j] = '\0';
+}
+
+static int upnp_iface_ipv4(const char *iface, char *out, size_t outlen)
+{
+	struct ifaddrs *list = NULL, *p;
+	int found = -1;
+
+	if (getifaddrs(&list) < 0)
+		return -1;
+	for (p = list; p; p = p->ifa_next) {
+		if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET)
+			continue;
+		if (iface && iface[0] && strcmp(p->ifa_name, iface) != 0)
+			continue;
+		if (p->ifa_flags & IFF_LOOPBACK)
+			continue;
+		{
+			struct sockaddr_in *sin = (struct sockaddr_in *)p->ifa_addr;
+			if (sin->sin_addr.s_addr == htonl(INADDR_ANY))
+				continue;
+			if (inet_ntop(AF_INET, &sin->sin_addr, out, outlen)) {
+				found = 0;
+				break;
+			}
+		}
+	}
+	freeifaddrs(list);
+	return found;
+}
+
+static int upnp_local_ip_for(const char *peer, char *out, size_t outlen)
+{
+	struct sockaddr_in dst, local;
+	socklen_t slen = sizeof(local);
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+
+	if (fd < 0)
+		return -1;
+	memset(&dst, 0, sizeof(dst));
+	dst.sin_family = AF_INET;
+	dst.sin_port = htons(1900);
+	if (inet_pton(AF_INET, peer, &dst.sin_addr) != 1 ||
+	    connect(fd, (struct sockaddr *)&dst, sizeof(dst)) < 0 ||
+	    getsockname(fd, (struct sockaddr *)&local, &slen) < 0) {
+		close(fd);
+		return -1;
+	}
+	close(fd);
+	if (local.sin_addr.s_addr == htonl(INADDR_ANY))
+		return -1;
+	return inet_ntop(AF_INET, &local.sin_addr, out, outlen) ? 0 : -1;
+}
+
+static const char *upnp_header(const char *msg, const char *name,
+			       char *out, size_t outlen)
+{
+	const char *p = msg;
+	size_t n = strlen(name);
+
+	while (p && *p) {
+		const char *eol = strstr(p, "\r\n");
+		if (!eol)
+			eol = strchr(p, '\n');
+		if (!eol)
+			break;
+		if (strncasecmp(p, name, n) == 0 && p[n] == ':') {
+			const char *v = p + n + 1;
+			size_t len;
+			while (*v == ' ' || *v == '\t')
+				v++;
+			len = (size_t)(eol - v);
+			if (len >= outlen)
+				len = outlen - 1;
+			memcpy(out, v, len);
+			out[len] = '\0';
+			while (len && (out[len - 1] == '\r' || out[len - 1] == ' '))
+				out[--len] = '\0';
+			return out;
+		}
+		p = eol + (eol[0] == '\r' ? 2 : 1);
+	}
+	return NULL;
+}
+
+static int upnp_ssdp_discover(const char *iface, const char *bind_ip,
+			      char *desc_url, size_t desc_len,
+			      char *gateway, size_t gateway_len,
+			      char *local_ip, size_t local_len,
+			      char *err, size_t errlen)
+{
+	struct sockaddr_in dst, from, mif;
+	struct pollfd pfd;
+	char local[INET_ADDRSTRLEN] = "";
+	char buf[2048];
+	int fd, one = 1, got = 0;
+	long long deadline, resend_at;
+	const char *msg =
+		"M-SEARCH * HTTP/1.1\r\n"
+		"HOST: 239.255.255.250:1900\r\n"
+		"MAN: \"ssdp:discover\"\r\n"
+		"MX: 2\r\n"
+		"ST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n"
+		"\r\n";
+
+	if (bind_ip && bind_ip[0]) {
+		size_t n = strlen(bind_ip);
+		if (n >= sizeof(local)) {
+			snprintf(err, errlen, "bind IP too long");
+			return -1;
+		}
+		memcpy(local, bind_ip, n + 1);
+	} else if (iface && iface[0]) {
+		upnp_iface_ipv4(iface, local, sizeof(local));
+	}
+
+	fd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (fd < 0) {
+		snprintf(err, errlen, "SSDP socket: %s", strerror(errno));
+		return -1;
+	}
+	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof(one));
+#ifdef SO_BINDTODEVICE
+	if (iface && iface[0] &&
+	    setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, iface,
+		       strlen(iface) + 1) < 0) {
+		snprintf(err, errlen, "SSDP bind device %s: %s", iface,
+			 strerror(errno));
+		close(fd);
+		return -1;
+	}
+#endif
+
+	memset(&mif, 0, sizeof(mif));
+	mif.sin_family = AF_INET;
+	mif.sin_port = htons(1900);
+	mif.sin_addr.s_addr = htonl(INADDR_ANY);
+	if (local[0]) {
+		inet_pton(AF_INET, local, &mif.sin_addr);
+		setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &mif.sin_addr,
+			   sizeof(mif.sin_addr));
+	}
+	{
+		unsigned char ttl = 2;
+		setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
+	}
+	set_nonblock(fd);
+
+	{
+		struct sockaddr_in src;
+		memset(&src, 0, sizeof(src));
+		src.sin_family = AF_INET;
+		src.sin_port = 0;
+		if (local[0] &&
+		    inet_pton(AF_INET, local, &src.sin_addr) != 1) {
+			snprintf(err, errlen, "invalid local IP %s", local);
+			close(fd);
+			return -1;
+		}
+		if (bind(fd, (struct sockaddr *)&src, sizeof(src)) < 0) {
+			snprintf(err, errlen, "SSDP bind %s: %s",
+				 local[0] ? local : "0.0.0.0", strerror(errno));
+			close(fd);
+			return -1;
+		}
+	}
+
+	memset(&dst, 0, sizeof(dst));
+	dst.sin_family = AF_INET;
+	dst.sin_port = htons(1900);
+	inet_pton(AF_INET, "239.255.255.250", &dst.sin_addr);
+	sendto(fd, msg, strlen(msg), 0, (struct sockaddr *)&dst, sizeof(dst));
+	dst.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+	sendto(fd, msg, strlen(msg), 0, (struct sockaddr *)&dst, sizeof(dst));
+
+	deadline = now_ms() + UPNP_SSDP_TIMEOUT_MS;
+	resend_at = now_ms() + 600;
+	pfd.fd = fd;
+	pfd.events = POLLIN;
+	while (!got && now_ms() < deadline) {
+		long long left = deadline - now_ms();
+		int pr;
+		ssize_t n;
+
+		if (now_ms() >= resend_at) {
+			dst.sin_family = AF_INET;
+			dst.sin_port = htons(1900);
+			inet_pton(AF_INET, "239.255.255.250", &dst.sin_addr);
+			sendto(fd, msg, strlen(msg), 0, (struct sockaddr *)&dst,
+			       sizeof(dst));
+			resend_at = now_ms() + 600;
+		}
+		pr = poll(&pfd, 1, left > 100 ? 100 : (int)left);
+		if (pr <= 0)
+			continue;
+		n = recvfrom(fd, buf, sizeof(buf) - 1, MSG_DONTWAIT,
+			     (struct sockaddr *)&from, &(socklen_t){ sizeof(from) });
+		if (n <= 0)
+			continue;
+		buf[n] = '\0';
+
+		{
+			char st[128], loc[192];
+			if (!upnp_header(buf, "ST", st, sizeof(st)) ||
+			    !strstr(st, "InternetGatewayDevice"))
+				continue;
+			if (!upnp_header(buf, "LOCATION", loc, sizeof(loc)))
+				continue;
+			if (!loc[0])
+				continue;
+			if (strncasecmp(loc, "http://", 7) != 0) {
+				char gw[INET_ADDRSTRLEN];
+				inet_ntop(AF_INET, &from.sin_addr, gw, sizeof(gw));
+				snprintf(desc_url, desc_len, "http://%s%s", gw, loc);
+			} else {
+				snprintf(desc_url, desc_len, "%s", loc);
+			}
+			inet_ntop(AF_INET, &from.sin_addr, gateway, gateway_len);
+			if (local[0])
+				snprintf(local_ip, local_len, "%s", local);
+			else
+				upnp_local_ip_for(gateway, local_ip, local_len);
+			got = 1;
+		}
+	}
+	close(fd);
+	if (!got) {
+		snprintf(err, errlen, "no UPnP IGD found (SSDP timeout)");
+		return -1;
+	}
+	return 0;
+}
+
+static int upnp_parse_desc(const char *xml, const char *base_url,
+			   char *ctrl_url, size_t ctrl_len,
+			   char *service, size_t service_len,
+			   char *err, size_t errlen)
+{
+	const char *p = xml;
+	char best_ctrl[512] = "", best_service[128] = "";
+	int best_rank = 0;
+
+	while ((p = strstr(p, "<service>")) != NULL) {
+		const char *end = strstr(p, "</service>");
+		char st[128], cu[512];
+		int rank = 0;
+
+		if (!end)
+			break;
+		if (upnp_xml_value_range(p, end, "serviceType", st, sizeof(st))) {
+			if (strstr(st, "WANIPConnection"))
+				rank = 2;
+			else if (strstr(st, "WANPPPConnection"))
+				rank = 1;
+		}
+		if (rank && upnp_xml_value_range(p, end, "controlURL", cu,
+						 sizeof(cu)) && rank > best_rank) {
+			best_rank = rank;
+			snprintf(best_service, sizeof(best_service), "%s", st);
+			snprintf(best_ctrl, sizeof(best_ctrl), "%s", cu);
+		}
+		p = end + 10;
+	}
+
+	if (!best_rank) {
+		snprintf(err, errlen, "description has no WANIPConnection/WANPPPConnection service");
+		return -1;
+	}
+	if (upnp_url_join(base_url, best_ctrl, ctrl_url, ctrl_len) < 0) {
+		snprintf(err, errlen, "invalid UPnP control URL %s", best_ctrl);
+		return -1;
+	}
+	snprintf(service, service_len, "%s", best_service);
+	return 0;
+}
+
+static char *upnp_http_get(const char *url, int *status, char *err,
+			   size_t errlen)
+{
+	char *resp = upnp_http_request(url, "GET", NULL, NULL, NULL,
+				       UPNP_HTTP_TIMEOUT_MS, status, err, errlen);
+	char *body;
+
+	if (!resp)
+		return NULL;
+	body = upnp_http_body(resp);
+	if (!body) {
+		free(resp);
+		snprintf(err, errlen, "HTTP response has no body");
+		return NULL;
+	}
+	{
+		char *copy = strdup(body);
+		free(resp);
+		return copy;
+	}
+}
+
+static char *upnp_soap_call(const struct upnp_info *u, const char *action,
+			    const char *inner, char *err, size_t errlen)
+{
+	char envelope[2048], soap_action[192];
+	char *resp, *body;
+	int status = 0;
+
+	snprintf(soap_action, sizeof(soap_action), "%s#%s", u->service, action);
+	snprintf(envelope, sizeof(envelope),
+		 "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n"
+		 "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
+		 "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\">"
+		 "<s:Body><u:%s xmlns:u=\"%s\">%s</u:%s></s:Body></s:Envelope>",
+		 action, u->service, inner, action);
+
+	resp = upnp_http_request(u->ctrl_url, "POST",
+				 "text/xml; charset=\"utf-8\"", soap_action,
+				 envelope, UPNP_HTTP_TIMEOUT_MS, &status,
+				 err, errlen);
+	if (!resp)
+		return NULL;
+	body = upnp_http_body(resp);
+	if (!body) {
+		free(resp);
+		snprintf(err, errlen, "UPnP SOAP response has no body");
+		return NULL;
+	}
+	{
+		char *copy = strdup(body);
+		free(resp);
+		return copy;
+	}
+}
+
+static int upnp_error_code(const char *body)
+{
+	char code[32];
+
+	if (!body || !upnp_xml_value(body, "errorCode", code, sizeof(code)))
+		return 0;
+	return atoi(code);
+}
+
+static int upnp_error_text(const char *body, char *err, size_t errlen)
+{
+	char desc[128];
+	int n = upnp_error_code(body);
+
+	if (!n)
+		return 0;
+	if (upnp_xml_value(body, "errorDescription", desc, sizeof(desc)))
+		snprintf(err, errlen, "UPnP error %d: %s", n, desc);
+	else
+		snprintf(err, errlen, "UPnP error %d", n);
+	return n;
+}
+
+static int upnp_add_mapping(struct rule *r, int lease, char *err, size_t errlen)
+{
+	struct upnp_info *u = r->upnp;
+	char desc[96], desc_esc[128], inner[768], *body;
+	uint16_t ext_port;
+	int code;
+
+	if (!u || !u->ctrl_url[0] || !u->local_ip[0]) {
+		snprintf(err, errlen, "UPnP client not initialized");
+		return -1;
+	}
+	ext_port = r->upnp_ext_port ? r->upnp_ext_port : r->listen_port;
+	upnp_xml_escape(desc_esc, sizeof(desc_esc), r->name);
+	snprintf(desc, sizeof(desc), "stunpunch-%.64s", desc_esc);
+	snprintf(inner, sizeof(inner),
+		 "<NewRemoteHost></NewRemoteHost>"
+		 "<NewExternalPort>%u</NewExternalPort>"
+		 "<NewProtocol>%s</NewProtocol>"
+		 "<NewInternalPort>%u</NewInternalPort>"
+		 "<NewInternalClient>%s</NewInternalClient>"
+		 "<NewEnabled>1</NewEnabled>"
+		 "<NewPortMappingDescription>%s</NewPortMappingDescription>"
+		 "<NewLeaseDuration>%d</NewLeaseDuration>",
+		 ext_port, r->proto == PROTO_TCP ? "TCP" : "UDP",
+		 u->internal_port ? u->internal_port : r->listen_port,
+		 u->local_ip, desc, lease);
+
+	body = upnp_soap_call(u, "AddPortMapping", inner, err, errlen);
+	if (!body)
+		return -1;
+	code = upnp_error_text(body, err, errlen);
+	free(body);
+	if (code == 725 && lease != 0) {
+		/* Some IGDs only support permanent leases. */
+		return upnp_add_mapping(r, 0, err, errlen);
+	}
+	if (code)
+		return -1;
+
+	u->external_port = ext_port;
+	u->lease = lease;
+	u->mapped_at = time(NULL);
+	u->last_renew = u->mapped_at;
+	u->expires_at = lease ? u->mapped_at + lease : 0;
+	u->next_renew = u->mapped_at + (lease ? lease / 2 : 1800);
+	u->state = 2;
+	u->last_error[0] = '\0';
+	return 0;
+}
+
+static int upnp_delete_mapping(struct rule *r)
+{
+	struct upnp_info *u = r->upnp;
+	char inner[256], *body;
+	char err[128];
+
+	if (!u || !u->ctrl_url[0] || !u->external_port)
+		return 0;
+	snprintf(inner, sizeof(inner),
+		 "<NewRemoteHost></NewRemoteHost>"
+		 "<NewExternalPort>%u</NewExternalPort>"
+		 "<NewProtocol>%s</NewProtocol>",
+		 u->external_port, r->proto == PROTO_TCP ? "TCP" : "UDP");
+	body = upnp_soap_call(u, "DeletePortMapping", inner, err, sizeof(err));
+	if (body)
+		free(body);
+	u->external_port = 0;
+	u->state = 0;
+	return 0;
+}
+
+static void upnp_cleanup(struct rule *r)
+{
+	if (!r->upnp)
+		return;
+	upnp_delete_mapping(r);
+	free(r->upnp);
+	r->upnp = NULL;
+}
+
+static int upnp_setup(struct rule *r)
+{
+	struct upnp_info *u = r->upnp;
+	char err[160];
+	char *desc_xml, *body;
+	int status = 0;
+
+	if (!u) {
+		return -1;
+	}
+	u->state = 1;
+	u->last_error[0] = '\0';
+	logmsg("[%s] UPnP: discovering upstream IGD on %s", r->name,
+	       r->bind_device[0] ? r->bind_device : "default route");
+
+	if (upnp_ssdp_discover(r->bind_device, r->bind_ip,
+			      u->desc_url, sizeof(u->desc_url),
+			      u->gateway, sizeof(u->gateway),
+			      u->local_ip, sizeof(u->local_ip),
+			      err, sizeof(err)) < 0)
+	goto fail;
+
+	if (!u->local_ip[0] && r->bind_ip[0]) {
+		size_t n = strlen(r->bind_ip);
+		if (n < sizeof(u->local_ip))
+			memcpy(u->local_ip, r->bind_ip, n + 1);
+	}
+	if (!u->local_ip[0] && r->bind_device[0])
+		upnp_iface_ipv4(r->bind_device, u->local_ip, sizeof(u->local_ip));
+	if (!u->local_ip[0])
+		upnp_local_ip_for(u->gateway, u->local_ip, sizeof(u->local_ip));
+	if (!u->local_ip[0]) {
+		snprintf(err, sizeof(err), "cannot determine local IP for UPnP mapping");
+		goto fail;
+	}
+
+	desc_xml = upnp_http_get(u->desc_url, &status, err, sizeof(err));
+	if (!desc_xml) {
+		if (status)
+			snprintf(err, sizeof(err), "UPnP description HTTP %d", status);
+		goto fail;
+	}
+	if (upnp_parse_desc(desc_xml, u->desc_url, u->ctrl_url,
+			    sizeof(u->ctrl_url), u->service, sizeof(u->service),
+			    err, sizeof(err)) < 0) {
+		free(desc_xml);
+		goto fail;
+	}
+	free(desc_xml);
+
+	body = upnp_soap_call(u, "GetExternalIPAddress", "", err, sizeof(err));
+	if (body) {
+		char ip[INET_ADDRSTRLEN];
+		if (upnp_xml_value(body, "NewExternalIPAddress", ip, sizeof(ip)))
+			snprintf(u->external_ip, sizeof(u->external_ip), "%s", ip);
+		free(body);
+	}
+
+	if (upnp_add_mapping(r, UPNP_LEASE_SECONDS, err, sizeof(err)) < 0)
+		goto fail;
+
+	logmsg("[%s] UPnP: mapped %s:%u -> %s:%u (gateway %s)", r->name,
+	       u->external_ip[0] ? u->external_ip : "?",
+	       u->external_port, u->local_ip, u->internal_port,
+	       u->gateway);
+	return 0;
+
+fail:
+	u->state = 3;
+	u->retry_at = time(NULL) + UPNP_RETRY_SECONDS;
+	snprintf(u->last_error, sizeof(u->last_error), "%s", err);
+	logmsg("[%s] UPnP: %s", r->name, u->last_error);
+	return -1;
+}
+
+static void upnp_tick(struct rule *r, time_t now)
+{
+	struct upnp_info *u = r->upnp;
+	char err[160];
+
+	if (!u)
+		return;
+	if (r->fd < 0)
+		return;
+
+	if (u->state == 2) {
+		if (u->expires_at && now >= u->expires_at) {
+			u->state = 3;
+			snprintf(u->last_error, sizeof(u->last_error),
+				 "UPnP lease expired");
+			u->retry_at = now + 30;
+			return;
+		}
+		if (now < u->next_renew)
+			return;
+		if (upnp_add_mapping(r, u->lease, err, sizeof(err)) == 0)
+			return;
+		snprintf(u->last_error, sizeof(u->last_error), "%s", err);
+		u->state = 3;
+		u->retry_at = now + 60;
+		logmsg("[%s] UPnP renew failed: %s", r->name, u->last_error);
+		return;
+	}
+
+	if (now >= u->retry_at)
+		upnp_setup(r);
+}
+
+/* ------------------------------------------------------------------ */
 /* configuration                                                       */
 /* ------------------------------------------------------------------ */
 
@@ -800,6 +1714,7 @@ static void rules_teardown(void)
 {
 	for (int i = 0; i < g_rule_count; i++) {
 		struct rule *r = &g_rules[i];
+		upnp_cleanup(r);
 		if (r->fd >= 0)
 			close(r->fd);
 		if (r->hold_fd >= 0)
@@ -855,6 +1770,19 @@ static int rule_open(struct rule *r, char *err, size_t errlen)
 {
 	r->fd = r->hold_fd = -1;
 	r->state = ST_DOWN;
+
+	if (r->upnp_enabled && !r->upnp) {
+		r->upnp = calloc(1, sizeof(*r->upnp));
+		if (!r->upnp) {
+			snprintf(err, errlen, "out of memory for UPnP state");
+			r->state = ST_WARN;
+			snprintf(r->last_error, sizeof(r->last_error), "%s", err);
+		} else {
+			r->upnp->enabled = 1;
+			r->upnp->internal_port = r->listen_port;
+			r->upnp->retry_at = 0;
+		}
+	}
 
 	if (!r->target_ok &&
 	    resolve4(r->target_host, r->target_port, &r->target,
@@ -1039,6 +1967,10 @@ static int load_config(const char *path)
 				snprintf(r->bind_ip, sizeof(r->bind_ip), "%s", tok[7]);
 			if (n >= 9 && strcmp(tok[8], "-") != 0)
 				snprintf(r->bind_device, sizeof(r->bind_device), "%s", tok[8]);
+			if (n >= 10)
+				r->upnp_enabled = atoi(tok[9]) ? 1 : 0;
+			if (n >= 11 && strcmp(tok[10], "-") != 0)
+				r->upnp_ext_port = (uint16_t)atoi(tok[10]);
 			if (r->listen_port && r->target_port)
 				g_rule_count++;
 			else
@@ -1592,11 +2524,102 @@ static void rule_keepalive_udp(struct rule *r)
 /* status file                                                         */
 /* ------------------------------------------------------------------ */
 
+struct status_addrs {
+	char v4[8][INET_ADDRSTRLEN];
+	int n4;
+	char v6[8][INET6_ADDRSTRLEN];
+	int n6;
+};
+
+static void status_addr4_add(struct status_addrs *a, const char *addr)
+{
+	size_t n = strlen(addr);
+
+	for (int i = 0; i < a->n4; i++)
+		if (strcmp(a->v4[i], addr) == 0)
+			return;
+	if (a->n4 < 8 && n < sizeof(a->v4[0])) {
+		memcpy(a->v4[a->n4], addr, n + 1);
+		a->n4++;
+	}
+}
+
+static void status_addr6_add(struct status_addrs *a, const char *addr)
+{
+	size_t n = strlen(addr);
+
+	for (int i = 0; i < a->n6; i++)
+		if (strcmp(a->v6[i], addr) == 0)
+			return;
+	if (a->n6 < 8 && n < sizeof(a->v6[0])) {
+		memcpy(a->v6[a->n6], addr, n + 1);
+		a->n6++;
+	}
+}
+
+static void status_collect_addrs(struct status_addrs *a)
+{
+	struct ifaddrs *list = NULL, *p;
+
+	memset(a, 0, sizeof(*a));
+	if (getifaddrs(&list) < 0)
+		return;
+	for (p = list; p; p = p->ifa_next) {
+		char buf[INET6_ADDRSTRLEN];
+
+		if (!p->ifa_addr || (p->ifa_flags & IFF_LOOPBACK))
+			continue;
+		if (p->ifa_addr->sa_family == AF_INET) {
+			struct sockaddr_in *sin = (struct sockaddr_in *)p->ifa_addr;
+			if (sin->sin_addr.s_addr == htonl(INADDR_ANY))
+				continue;
+			if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf)))
+				status_addr4_add(a, buf);
+		} else if (p->ifa_addr->sa_family == AF_INET6) {
+			struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)p->ifa_addr;
+			if (IN6_IS_ADDR_UNSPECIFIED(&sin6->sin6_addr))
+				continue;
+			if (inet_ntop(AF_INET6, &sin6->sin6_addr, buf, sizeof(buf)))
+				status_addr6_add(a, buf);
+		}
+	}
+	freeifaddrs(list);
+}
+
+static long status_proc_kb(const char *key)
+{
+	FILE *fp = fopen("/proc/self/status", "r");
+	char line[128];
+	long val = 0;
+
+	if (!fp)
+		return 0;
+	while (fgets(line, sizeof(line), fp)) {
+		if (strncmp(line, key, strlen(key)) == 0) {
+			sscanf(line + strlen(key), ": %ld", &val);
+			break;
+		}
+	}
+	fclose(fp);
+	return val;
+}
+
+static int status_has_nft(void)
+{
+	return access("/usr/sbin/nft", X_OK) == 0 ||
+	       access("/sbin/nft", X_OK) == 0 ||
+	       access("/usr/sbin/fw4", X_OK) == 0;
+}
+
 static void write_status(void)
 {
 	struct sbuf sb;
-	char esc[512];
+	struct status_addrs addrs;
+	char esc[512], wan[64] = "";
 	time_t now = time(NULL);
+	long rss_kb, vsz_kb;
+	int total_tcp = 0, total_udp = 0, upnp_mapped = 0, online = 0;
+	uint64_t total_in = 0, total_out = 0;
 
 	if (!g_status_file[0])
 		return;
@@ -1605,10 +2628,54 @@ static void write_status(void)
 	if (!sb.p)
 		return;
 
-	sb_printf(&sb, "{\n  \"version\": 1,\n  \"running\": true,\n");
+	status_collect_addrs(&addrs);
+	rss_kb = status_proc_kb("VmRSS");
+	vsz_kb = status_proc_kb("VmSize");
+
+	for (int i = 0; i < g_rule_count; i++) {
+		struct rule *r = &g_rules[i];
+		total_tcp += r->conn_count;
+		total_udp += r->peer_count;
+		total_in += r->bytes_in;
+		total_out += r->bytes_out;
+		if (r->state == ST_OK || (r->upnp && r->upnp->state == 2))
+			online++;
+		if (r->upnp && r->upnp->state == 2)
+			upnp_mapped++;
+	}
+	if (g_nat.public_ip[0])
+		snprintf(wan, sizeof(wan), "%s", g_nat.public_ip);
+	else
+		for (int i = 0; i < g_rule_count; i++)
+			if (g_rules[i].upnp && g_rules[i].upnp->external_ip[0]) {
+				snprintf(wan, sizeof(wan), "%s",
+					 g_rules[i].upnp->external_ip);
+				break;
+			}
+
+	sb_printf(&sb, "{\n  \"version\": 2,\n  \"running\": true,\n");
 	sb_printf(&sb, "  \"time\": %lld,\n", (long long)now);
 	sb_printf(&sb, "  \"uptime\": %lld,\n",
 		  (long long)(now - (g_start_time ? g_start_time : now)));
+	sb_printf(&sb, "  \"pid\": %d,\n", (int)getpid());
+	sb_printf(&sb, "  \"system\": {\"rss_kb\": %ld, \"vsz_kb\": %ld, "
+		  "\"nftables\": %s},\n", rss_kb, vsz_kb,
+		  status_has_nft() ? "true" : "false");
+
+	sb_add(&sb, "  \"network\": {\"ipv4\": [");
+	for (int i = 0; i < addrs.n4; i++)
+		sb_printf(&sb, "%s\"%s\"", i ? ", " : "", addrs.v4[i]);
+	sb_add(&sb, "], \"ipv6\": [");
+	for (int i = 0; i < addrs.n6; i++)
+		sb_printf(&sb, "%s\"%s\"", i ? ", " : "", addrs.v6[i]);
+	json_escape(esc, sizeof(esc), wan);
+	sb_printf(&sb, "], \"wan\": \"%s\"},\n", esc);
+
+	sb_printf(&sb, "  \"totals\": {\"rules\": %d, \"online\": %d, "
+		  "\"upnp_mapped\": %d, \"tcp_conns\": %d, \"udp_peers\": %d, "
+		  "\"bytes_in\": %llu, \"bytes_out\": %llu},\n",
+		  g_rule_count, online, upnp_mapped, total_tcp, total_udp,
+		  (unsigned long long)total_in, (unsigned long long)total_out);
 
 	json_escape(esc, sizeof(esc), g_nat.type_text);
 	sb_printf(&sb, "  \"nat\": {\"type\": \"%s\", \"type_text\": \"%s\", ",
@@ -1626,6 +2693,11 @@ static void write_status(void)
 	for (int i = 0; i < g_rule_count; i++) {
 		struct rule *r = &g_rules[i];
 		const char *state = "down";
+		const char *mapped_ip = r->mapped_ip;
+		const char *mapped_via = r->mapped_port ? "stun" : "none";
+		uint16_t mapped_port = r->mapped_port;
+		char map_hint[160];
+		time_t keepalive = r->last_keepalive;
 
 		if (r->state == ST_OK)
 			state = "ok";
@@ -1633,6 +2705,40 @@ static void write_status(void)
 			state = "warn";
 		else if (r->state == ST_ERR)
 			state = "error";
+		if (r->upnp && r->upnp->state == 2 && r->state != ST_ERR) {
+			state = "ok";
+			mapped_via = "upnp";
+			mapped_ip = r->upnp->external_ip[0] ?
+				r->upnp->external_ip : g_nat.public_ip;
+			mapped_port = r->upnp->external_port;
+			if (r->upnp->last_renew > keepalive)
+				keepalive = r->upnp->last_renew;
+		}
+
+		/* A TCP rule learns its mapping over the hold connection.  Some
+		 * STUN servers do not speak STUN over TCP; only when this host
+		 * really owns a public address (NAT type none) is the local
+		 * listen port also the external port, so only then fall back to
+		 * it.  Behind a NAT the external port is unknown and must not be
+		 * guessed. */
+		map_hint[0] = '\0';
+		if (r->upnp && r->upnp->state == 2) {
+			/* UPnP already supplied the authoritative mapping. */
+		} else if (r->proto == PROTO_TCP && mapped_port == 0 &&
+			   g_nat.tested_at && g_nat.public_ip[0]) {
+			if (strcmp(g_nat.type, "none") == 0) {
+				mapped_ip = g_nat.public_ip;
+				mapped_port = r->listen_port;
+				mapped_via = "none";
+			} else {
+				snprintf(map_hint, sizeof(map_hint),
+					 "TCP 映射未知：STUN over TCP 不可用，需手动端口映射或改用 UDP");
+			}
+		}
+		if (r->upnp && r->upnp->state != 2 &&
+		    r->upnp->last_error[0])
+			snprintf(map_hint, sizeof(map_hint), "%s",
+				 r->upnp->last_error);
 
 		sb_add(&sb, "    {");
 		json_escape(esc, sizeof(esc), r->name);
@@ -1643,34 +2749,13 @@ static void write_status(void)
 		json_escape(esc, sizeof(esc), r->target_host);
 		sb_printf(&sb, "\"target_host\": \"%s\", \"target_port\": %u, ",
 			  esc, r->target_port);
-
-		/* A TCP rule learns its mapping over the hold connection.  Some
-		 * STUN servers do not speak STUN over TCP; only when this host
-		 * really owns a public address (NAT type none) is the local
-		 * listen port also the external port, so only then fall back to
-		 * it.  Behind a NAT the external port is unknown and must not be
-		 * guessed. */
-		const char *mapped_ip = r->mapped_ip;
-		uint16_t mapped_port = r->mapped_port;
-		char map_hint[128];
-
-		map_hint[0] = '\0';
-		if (r->proto == PROTO_TCP && mapped_port == 0 &&
-		    g_nat.tested_at && g_nat.public_ip[0]) {
-			if (strcmp(g_nat.type, "none") == 0) {
-				mapped_ip = g_nat.public_ip;
-				mapped_port = r->listen_port;
-			} else {
-				snprintf(map_hint, sizeof(map_hint),
-					 "TCP 映射未知：STUN over TCP 不可用，需手动端口映射或改用 UDP");
-			}
-		}
-		json_escape(esc, sizeof(esc), mapped_ip);
+		json_escape(esc, sizeof(esc), mapped_ip ? mapped_ip : "");
 		sb_printf(&sb, "\"mapped_ip\": \"%s\", \"mapped_port\": %u, ",
 			  esc, mapped_port);
+		sb_printf(&sb, "\"mapped_via\": \"%s\", ", mapped_via);
 		sb_printf(&sb, "\"state\": \"%s\", ", state);
 		sb_printf(&sb, "\"last_keepalive\": %lld, ",
-			  (long long)r->last_keepalive);
+			  (long long)keepalive);
 		sb_printf(&sb, "\"peers\": %d, \"conns\": %d, ",
 			  r->peer_count, r->conn_count);
 		sb_printf(&sb, "\"bytes_in\": %llu, \"bytes_out\": %llu, ",
@@ -1678,7 +2763,33 @@ static void write_status(void)
 			  (unsigned long long)r->bytes_out);
 		json_escape(esc, sizeof(esc),
 			    map_hint[0] ? map_hint : r->last_error);
-		sb_printf(&sb, "\"last_error\": \"%s\"}", esc);
+		sb_printf(&sb, "\"last_error\": \"%s\", ", esc);
+
+		if (r->upnp) {
+			const char *ustate = "idle";
+			if (r->upnp->state == 1)
+				ustate = "probing";
+			else if (r->upnp->state == 2)
+				ustate = "mapped";
+			else if (r->upnp->state == 3)
+				ustate = "error";
+			json_escape(esc, sizeof(esc), r->upnp->gateway);
+			sb_printf(&sb, "\"upnp\": {\"enabled\": true, "
+				  "\"state\": \"%s\", \"gateway\": \"%s\", ",
+				  ustate, esc);
+			json_escape(esc, sizeof(esc), r->upnp->external_ip);
+			sb_printf(&sb, "\"external_ip\": \"%s\", "
+				  "\"external_port\": %u, \"lease\": %d, ",
+				  esc, r->upnp->external_port, r->upnp->lease);
+			sb_printf(&sb, "\"next_renew\": %lld, \"last_renew\": %lld, ",
+				  (long long)r->upnp->next_renew,
+				  (long long)r->upnp->last_renew);
+			json_escape(esc, sizeof(esc), r->upnp->last_error);
+			sb_printf(&sb, "\"last_error\": \"%s\"}", esc);
+		} else {
+			sb_add(&sb, "\"upnp\": {\"enabled\": false}");
+		}
+		sb_add(&sb, "}");
 		sb_add(&sb, i + 1 < g_rule_count ? ",\n" : "\n");
 	}
 	sb_add(&sb, "  ]\n}\n");
@@ -1879,6 +2990,8 @@ static void mainloop(void)
 						r->next_keepalive = now + g_interval;
 				}
 			}
+
+			upnp_tick(r, now);
 		}
 
 		if (now >= next_nat) {

@@ -244,3 +244,90 @@ msgstr "暂无日志"
 
 msgid "Cannot read the log: %s"
 msgstr "无法读取日志：%s"
+
+msgid "Runtime and Resource Usage"
+msgstr "运行状态与资源占用"
+
+msgid "Running (PID %d)"
+msgstr "运行中 (PID %d)"
+
+msgid "nftables ready"
+msgstr "nftables 就绪"
+
+msgid "nftables unavailable"
+msgstr "nftables 不可用"
+
+msgid "UPnP mapped: %d"
+msgstr "UPnP 已映射：%d"
+
+msgid "UPnP not mapped"
+msgstr "UPnP 未映射"
+
+msgid "Resident memory:"
+msgstr "独占内存："
+
+msgid "Virtual memory:"
+msgstr "虚拟内存："
+
+msgid "Concurrent connections:"
+msgstr "并发连接："
+
+msgid "Cumulative traffic:"
+msgstr "累计流量："
+
+msgid "Uptime:"
+msgstr "运行时长："
+
+msgid "Network Addresses and Statistics"
+msgstr "网络地址与启用统计"
+
+msgid "IPv6:"
+msgstr "IPv6："
+
+msgid "IPv4:"
+msgstr "IPv4："
+
+msgid "WAN:"
+msgstr "WAN："
+
+msgid "Enabled:"
+msgstr "启用统计："
+
+msgid "%d rules · %d UPnP mappings · %d online"
+msgstr "%d 条规则 · %d 个 UPnP 映射 · %d 在线"
+
+msgid "Start / Reload"
+msgstr "启动 / 重载"
+
+msgid "Stop Service"
+msgstr "停止服务"
+
+msgid "Mapping via"
+msgstr "映射来源"
+
+msgid "idle"
+msgstr "空闲"
+
+msgid "probing"
+msgstr "探测中"
+
+msgid "mapped"
+msgstr "已映射"
+
+msgid "Ask Upstream UPnP for a Mapping"
+msgstr "向上游 UPnP 申请端口映射"
+
+msgid "Use the UPnP IGD (usually the upstream optical modem or router) to open the external port. Select the interface that reaches it above. This only works when UPnP is enabled on the upstream device; it does not require STUN and is the practical option for TCP behind a second NAT."
+msgstr "通过上游 UPnP IGD（通常是光猫或上级路由器）打开外部端口。请在上方选择能到达它的接口。只有上级设备已开启 UPnP 时才有效；这种方式不依赖 STUN，是二级 NAT 后 TCP 服务的实用方案。"
+
+msgid "External Port (optional)"
+msgstr "外部端口（可选）"
+
+msgid "same as channel port"
+msgstr "与通道端口相同"
+
+msgid "External port requested from the upstream IGD. Leave empty to use the channel port."
+msgstr "向上游 IGD 申请的外部端口，留空则使用通道端口。"
+
+msgid "%d days ago"
+msgstr "%d 天前"
