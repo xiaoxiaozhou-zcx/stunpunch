@@ -48,6 +48,7 @@ apk add --allow-untrusted ./stunpunch-*.apk ./luci-app-stunpunch-*.apk
 ### 从源码编译（ImmortalWrt 25.12 / apk）
 
 ```sh
+# 0. 宿主依赖（SDK 预检必需）：gawk rsync file libncurses-dev build-essential zstd
 # 1. 下载 25.12-SNAPSHOT SDK（aarch64 = armsr/armv8）
 wget https://downloads.immortalwrt.org/releases/25.12-SNAPSHOT/targets/armsr/armv8/immortalwrt-sdk-*.tar.zst
 tar --zstd -xf immortalwrt-sdk-*.tar.zst && cd immortalwrt-sdk-*

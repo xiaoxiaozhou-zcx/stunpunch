@@ -84,7 +84,7 @@ luci-app-stunpunch/
 
 ## 📌 实时进度（持续更新）
 
-> 更新时间：2026-12-05 13:32
+> 更新时间：2026-12-05 13:38
 
 | 里程碑 | 状态 | 备注 |
 |---|---|---|
@@ -117,3 +117,7 @@ luci-app-stunpunch/
 - TCP 打洞依赖锥形 NAT + SO_REUSEPORT，实验性
 - 对称型 NAT 不可穿透（UI 明确提示）
 - 沙箱出站 TCP 3478 被封锁，TCP 全链路需真机验证
+
+### 13:38 状态快照（会话收尾）
+- 本地 SDK 交叉编译因沙箱缺 gawk/rsync/file/ncurses 且无 root 未完成（build.log 已存 dist/）
+- 真机构建只需按 README 安装宿主依赖即可，代码本身 gcc 编译零告警、端到端测试已通过
