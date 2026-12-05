@@ -9,7 +9,7 @@ on:
 
 env:
   # ImmortalWrt SDK base; adjust when targeting another distro/version
-  SDK_BASE: https://downloads.immortalwrt.org/releases/25.12/targets
+  SDK_BASE: https://downloads.immortalwrt.org/releases/25.12-SNAPSHOT/targets
 
 jobs:
   build:
@@ -50,8 +50,7 @@ jobs:
       - name: Feeds
         working-directory: sdk
         run: |
-          echo "src-git packages https://github.com/immortalwrt/packages" >> feeds.conf.default
-          echo "src-git luci https://github.com/immortalwrt/luci" >> feeds.conf.default
+          # keep the SDK's own feeds.conf.default (distro-matched branches)
           echo "src-link stunpunch $GITHUB_WORKSPACE" >> feeds.conf.default
           ./scripts/feeds update -a
           ./scripts/feeds install -a
