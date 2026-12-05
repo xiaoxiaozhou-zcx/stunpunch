@@ -114,10 +114,13 @@ msgid "For multi-WAN setups: send the STUN traffic from this source address."
 msgstr "多拨环境：从该源地址发送 STUN 流量。"
 
 msgid "Bind Interface (optional)"
-msgstr "绑定网卡（可选）"
+msgstr "绑定接口（可选）"
 
-msgid "Bind the channel to a specific interface, e.g. a second PPPoE link."
-msgstr "把通道绑定到指定网卡，例如第二条 PPPoE 线路。"
+msgid "Auto (default route)"
+msgstr "自动（默认路由）"
+
+msgid "Leave empty to use the default route. The list contains the Linux network interfaces; for PPPoE choose the pppoe-wan device. This is needed for multi-WAN setups to send STUN traffic out the right line."
+msgstr "留空则走默认路由。列表里是 Linux 网卡；PPPoE 请选择 pppoe-wan。多 WAN 环境需要用它把 STUN 流量送到正确的线路。"
 
 msgid "Loading status…"
 msgstr "正在加载状态…"

@@ -1,10 +1,57 @@
 'use strict';
 'require view';
 'require form';
+'require network';
+'require uci';
 
 return view.extend({
-	render: function() {
+	load: function() {
+		return Promise.all([
+			network.getDevices(),
+			network.getNetworks(),
+			uci.load('stunpunch')
+		]);
+	},
+
+	render: function(data) {
 		var m, s, o;
+		var devices = data[0] || [];
+		var networks = data[1] || [];
+		var names = {};
+
+		function remember(name, label) {
+			if (!name)
+				return;
+			if (!names[name])
+				names[name] = [];
+			if (label && names[name].indexOf(label) < 0)
+				names[name].push(label);
+		}
+
+		devices.forEach(function(dev) {
+			remember(dev.getName(), null);
+		});
+
+		networks.forEach(function(net) {
+			var dev = null, devname = null;
+			try {
+				dev = net.getL3Device();
+			} catch (e) {}
+			if (dev)
+				devname = dev.getName();
+			if (!devname) {
+				try {
+					devname = net.getIfname();
+				} catch (e) {}
+			}
+			remember(devname, net.getName());
+		});
+
+		/* Keep values already stored in the configuration visible even when
+		 * the interface is currently down or has been renamed. */
+		uci.sections('stunpunch', 'rule', function(section) {
+			remember(section.bind_device, null);
+		});
 
 		m = new form.Map('stunpunch',
 			_('STUN Punch - Rules'),
@@ -56,10 +103,17 @@ return view.extend({
 		o.rmempty = true;
 		o.description = _('For multi-WAN setups: send the STUN traffic from this source address.');
 
-		o = s.option(form.Value, 'bind_device', _('Bind Interface (optional)'));
+		o = s.option(form.ListValue, 'bind_device', _('Bind Interface (optional)'));
 		o.rmempty = true;
-		o.placeholder = 'wan';
-		o.description = _('Bind the channel to a specific interface, e.g. a second PPPoE link.');
+		o.value('', _('Auto (default route)'));
+		Object.keys(names).sort().forEach(function(name) {
+			var aliases = names[name];
+			var label = aliases.length
+				? aliases.join('/').toUpperCase() + ' (' + name + ')'
+				: name;
+			o.value(name, label);
+		});
+		o.description = _('Leave empty to use the default route. The list contains the Linux network interfaces; for PPPoE choose the pppoe-wan device. This is needed for multi-WAN setups to send STUN traffic out the right line.');
 
 		return m.render();
 	}
