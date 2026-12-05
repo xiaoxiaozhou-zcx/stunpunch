@@ -126,33 +126,24 @@ function summaryCard(title, children) {
 
 function renderSummary(status) {
 	var system = status.system || {};
-	var network = status.network || {};
 	var totals = status.totals || {};
 	var rules = status.rules || [];
 	var tcp = totals.tcp_conns || 0;
 	var udp = totals.udp_peers || 0;
 	var upnp = totals.upnp_mapped || 0;
-	var online = totals.online || 0;
 	var totalIn = totals.bytes_in || 0;
 	var totalOut = totals.bytes_out || 0;
 
-	if (!totals.rules)
-		totals.rules = rules.length;
 	if (!tcp)
 		rules.forEach(function(r) { tcp += (r.conns || 0); });
 	if (!udp)
 		rules.forEach(function(r) { udp += (r.peers || 0); });
 	if (!upnp)
 		rules.forEach(function(r) { if (r.upnp && r.upnp.state === 'mapped') upnp++; });
-	if (!online)
-		rules.forEach(function(r) { if (r.state === 'ok') online++; });
 	if (!totalIn)
 		rules.forEach(function(r) { totalIn += (r.bytes_in || 0); });
 	if (!totalOut)
 		rules.forEach(function(r) { totalOut += (r.bytes_out || 0); });
-
-	var ipv6 = (network.ipv6 || []).filter(function(a) { return a; });
-	var ipv4 = (network.ipv4 || []).filter(function(a) { return a; });
 
 	var left = summaryCard(_('Runtime and Resource Usage'), [
 		E('div', {}, [
@@ -169,18 +160,9 @@ function renderSummary(status) {
 		infoRow(_('Uptime:'), fmtDuration(status.uptime || 0))
 	]);
 
-	var right = summaryCard(_('Network Addresses and Statistics'), [
-		infoRow(_('IPv6:'), ipv6.length ? ipv6.join(', ') : '-'),
-		infoRow(_('IPv4:'), ipv4.length ? ipv4.join(', ') : '-'),
-		infoRow('WAN:', network.wan || (status.nat && status.nat.public_ip) || '-'),
-		infoRow(_('Enabled:'),
-			_('%d rules · %d UPnP mappings · %d online')
-				.format(totals.rules || 0, upnp, online))
-	]);
-
 	return E('div', {
-		'style': 'display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;margin-bottom:16px'
-	}, [ left, right ]);
+		'style': 'margin-bottom:16px'
+	}, [ left ]);
 }
 
 function replaceContent(node, child) {
@@ -249,7 +231,7 @@ return view.extend({
 							: '',
 						upnp.external_port
 							? E('span', { 'style': 'font-size:12px;color:#555' }, [
-								'%s:%d'.format(upnp.external_ip || '?', upnp.external_port)
+								String(upnp.external_port)
 							])
 							: ''
 					]);
@@ -262,7 +244,7 @@ return view.extend({
 					E('td', { 'class': 'td' }, [ '%s:%d'.format(r.target_host, r.target_port) ]),
 					E('td', { 'class': 'td' }, [
 						r.mapped_port
-							? E('strong', {}, [ '%s:%d'.format(r.mapped_ip || '?', r.mapped_port) ])
+							? E('strong', {}, [ String(r.mapped_port) ])
 							: E('span', { 'style': 'color:#999' }, [ '-' ])
 					]),
 					E('td', { 'class': 'td' }, [
@@ -308,18 +290,11 @@ return view.extend({
 			}, _('View Log'))
 		]);
 
-		var publicAddr = nat.public_ip
-			? '%s:%d'.format(nat.public_ip, nat.public_port)
-			: '-';
-
 		return E('div', {}, [
 			renderSummary(status),
 			E('p', {}, [
 				E('span', { 'style': 'margin-right:16px' }, [
 					_('NAT type:'), ' ', natBadge(nat)
-				]),
-				E('span', { 'style': 'margin-right:16px' }, [
-					_('Public address:'), ' ', E('strong', {}, [ publicAddr ])
 				]),
 				E('span', { 'style': 'margin-right:16px' }, [
 					_('Detected:'), ' ', fmtAgo(nat.tested_at)
@@ -374,7 +349,6 @@ return view.extend({
 				var nat = JSON.parse(output);
 				body = E('div', {}, [
 					E('p', {}, [ _('NAT type:'), ' ', E('strong', {}, [ nat.type_text || nat.type ]) ]),
-					E('p', {}, [ _('Public address: %s').format('%s:%d'.format(nat.public_ip, nat.public_port)) ]),
 					E('p', {}, [ _('STUN server: %s').format(nat.server) ]),
 					E('p', {}, [ nat.detail || '' ])
 				]);
