@@ -84,7 +84,7 @@ luci-app-stunpunch/
 
 ## 📌 实时进度（持续更新）
 
-> 更新时间：2026-12-05 12:30
+> 更新时间：2026-12-05 13:32
 
 | 里程碑 | 状态 | 备注 |
 |---|---|---|
@@ -105,7 +105,13 @@ luci-app-stunpunch/
 - [x] 守护进程端到端（保活+映射发现+状态JSON）：external=47.95.9.165:16905, online=true ✅
 - [ ] LuCI 页面渲染
 - [ ] apk 打包安装
-- [ ] 真机打洞穿透
+- [ ] 真机打洞穿透（ImmortalWrt 25.12 路由器实测）
+
+### 继续开发指引
+1. **本地 SDK 构建**：`sh .openclaw/tmp/autopipe.sh` 或按 README「从源码编译」章节手动执行
+2. **真机测试清单**：安装 apk → LuCI 启用 → 添加 UDP 规则 → 状态页确认公网地址 → 外网访问验证
+3. **TCP 穿透全链路**：沙箱出站 TCP 3478 被封锁，需真机验证（代码路径已用 mock 服务器验证正确）
+4. **CI**：Actions 额度恢复后 push 即可自动出包（.github/workflows/build.yml）
 
 ### 已知限制
 - TCP 打洞依赖锥形 NAT + SO_REUSEPORT，实验性
