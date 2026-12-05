@@ -56,7 +56,7 @@ function natBadge(nat) {
 	return E('span', {
 		'style': ('font-weight:bold;color:%s;border:1px solid %s;'
 			+ 'border-radius:4px;padding:2px 8px').format(color, color)
-	}, nat.type_text || nat.type);
+	}, nat.type_text || nat.type || '未知');
 }
 
 /* small helper: replace the children of a node */
