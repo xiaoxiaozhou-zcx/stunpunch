@@ -4,11 +4,16 @@
 		"read": {
 			"uci": [ "stunpunch" ],
 			"file": {
-				"/var/run/stunpunch/status.json": [ "read" ]
+				"/var/run/stunpunch/status.json": [ "read" ],
+				"/var/log/stunpunch.log": [ "read" ]
 			}
 		},
 		"write": {
-			"uci": [ "stunpunch" ]
+			"uci": [ "stunpunch" ],
+			"file": {
+				"/etc/init.d/stunpunch": [ "exec" ],
+				"/usr/sbin/stunpunchd": [ "exec" ]
+			}
 		}
 	}
 }

@@ -2,8 +2,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: luci-app-stunpunch\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-05 12:00+0800\n"
-"PO-Revision-Date: 2026-12-05 12:00+0800\n"
+"POT-Creation-Date: 2026-12-05 14:00+0800\n"
+"PO-Revision-Date: 2026-12-05 14:00+0800\n"
 "Last-Translator: stunpunch\n"
 "Language-Team: Chinese (Simplified)\n"
 "Language: zh_Hans\n"
@@ -23,122 +23,26 @@ msgstr "穿透规则"
 msgid "Settings"
 msgstr "设置"
 
-msgid "Keeps the NAT mapping alive via STUN and relays traffic from the external port to your LAN service. Works only behind cone NAT; Symmetric NAT cannot be punched."
-msgstr "通过 STUN 保活 NAT 映射，并把公网端口的流量转发到内网服务。仅在锥形 NAT 下有效；对称型 NAT 无法穿透。"
-
-msgid "Loading..."
-msgstr "加载中..."
-
-msgid "Daemon is not running or no status available. Check that the service is enabled in Settings."
-msgstr "守护进程未运行或暂无状态。请先在“设置”中启用服务。"
-
-msgid " Warning: Symmetric NAT detected. STUN punching usually does NOT work in this network."
-msgstr " 警告：检测到对称型 NAT，STUN 穿透在此网络下通常无效。"
-
-msgid " Warning: UDP is blocked on this network."
-msgstr " 警告：此网络的 UDP 已被拦截。"
-
-msgid "NAT type: %s"
-msgstr "NAT 类型：%s"
-
-msgid "Public IP: %s"
-msgstr "公网 IP：%s"
-
-msgid "Updated: %s"
-msgstr "更新时间：%s"
-
-msgid "Rule"
-msgstr "规则"
-
-msgid "Protocol"
-msgstr "协议"
-
-msgid "Channel Port"
-msgstr "通道端口"
-
-msgid "External Address"
-msgstr "公网地址"
-
-msgid "LAN Target"
-msgstr "内网目标"
-
-msgid "Uptime"
-msgstr "运行时长"
-
-msgid "Traffic (in/out)"
-msgstr "流量（入/出）"
-
-msgid "Online"
-msgstr "在线"
-
-msgid "Offline"
-msgstr "离线"
-
-msgid "No punch rules configured yet. Add one in the Punch Rules tab."
-msgstr "还没有配置穿透规则，请到“穿透规则”标签页添加。"
-
-msgid "STUN Punch - Punch Rules"
-msgstr "STUN 穿透 - 穿透规则"
-
-msgid "Each rule punches one channel through the NAT and (optionally) relays it to a LAN service. The channel port must be unused and is recommended to be above 10240."
-msgstr "每条规则打通一条 NAT 通道，并可选地把流量转发到内网服务。通道端口必须未被占用，建议大于 10240。"
-
-msgid "Rules"
-msgstr "规则"
-
-msgid "Enabled"
-msgstr "启用"
-
-msgid "Rule Name"
-msgstr "规则名称"
-
-msgid "Punch Type"
-msgstr "穿透类型"
-
-msgid "UDP punching is reliable. TCP punching needs cone NAT and is experimental."
-msgstr "UDP 穿透稳定可靠；TCP 穿透需要锥形 NAT，属于实验性功能。"
-
-msgid "Channel Listen Port"
-msgstr "穿透通道监听端口"
-
-msgid "Local port used to hold the NAT mapping."
-msgstr "用于保持 NAT 映射的本地端口。"
-
-msgid "Built-in Port Forwarding"
-msgstr "内置端口转发"
-
-msgid "Relay the punched channel to the LAN target below. Disable if you handle forwarding yourself."
-msgstr "把穿透通道的流量转发到下面的内网目标。如需自行处理转发请关闭。"
-
-msgid "LAN Target IP"
-msgstr "内网目标 IP"
-
-msgid "LAN Target Port"
-msgstr "内网目标端口"
-
-msgid "Bind Source IP (optional)"
-msgstr "绑定源 IP（可选）"
-
-msgid "For multi-WAN / multi-PPPoE setups. Leave empty for normal use."
-msgstr "多拨/多线路环境使用，普通用户留空。"
-
-msgid "Bind Interface (optional)"
-msgstr "绑定网卡（可选）"
-
-msgid "Bind the channel to a specific interface. Leave empty for normal use."
-msgstr "把通道绑定到指定网卡，普通用户留空。"
-
-msgid "Channel Liveness Check"
-msgstr "通道有效性检测"
-
-msgid "Automatically re-punch the channel when the mapping is lost."
-msgstr "映射失效时自动重新打通通道。"
-
 msgid "STUN Punch - Settings"
 msgstr "STUN 穿透 - 设置"
 
+msgid "STUN Punch - Rules"
+msgstr "STUN 穿透 - 规则"
+
 msgid "Global settings for the STUN traversal daemon."
 msgstr "STUN 穿透守护进程的全局设置。"
+
+msgid "Each rule keeps one NAT mapping alive through STUN and relays the discovered public port to a LAN service. Pick a channel port that is not used by anything else, preferably above 10240."
+msgstr "每条规则通过 STUN 保活一个 NAT 映射，并把探测到的公网端口转发到内网服务。通道端口不要与其它服务冲突，建议大于 10240。"
+
+msgid "The daemon keeps a NAT mapping alive through STUN and relays traffic from the discovered public port to a LAN service. It only works behind cone NAT; symmetric NAT cannot be punched."
+msgstr "守护进程通过 STUN 保活 NAT 映射，并把公网端口的流量转发到内网服务。仅在锥形 NAT 下有效，对称型 NAT 无法穿透。"
+
+msgid "General"
+msgstr "常规"
+
+msgid "Rules"
+msgstr "规则"
 
 msgid "Enable STUN Punch"
 msgstr "启用 STUN 穿透"
@@ -146,17 +50,194 @@ msgstr "启用 STUN 穿透"
 msgid "STUN Servers"
 msgstr "STUN 服务器"
 
-msgid "STUN servers used to hold mappings and detect the NAT type, tried in order."
-msgstr "用于保活映射和检测 NAT 类型的 STUN 服务器，按顺序尝试。"
+msgid "Servers used to hold the mappings and to detect the NAT type, tried in order. At least two servers are needed to tell symmetric NAT apart."
+msgstr "用于保活映射和检测 NAT 类型的服务器，按顺序尝试。至少配置两个服务器才能识别对称型 NAT。"
 
 msgid "Keepalive Interval (seconds)"
 msgstr "保活间隔（秒）"
 
-msgid "How often the NAT mapping is refreshed. Lower values are more stable but use more traffic."
-msgstr "NAT 映射刷新频率。越小越稳定，但流量消耗略高。"
+msgid "How often the mapping is refreshed. Lower values survive shorter NAT timeouts but generate more traffic."
+msgstr "映射刷新频率。数值越小越能扛住较短的 NAT 超时，但流量也更多。"
 
-msgid "Auto Firewall"
-msgstr "自动放行防火墙"
+msgid "NAT Re-detection Interval (seconds)"
+msgstr "NAT 复检间隔（秒）"
 
-msgid "Automatically accept the discovered external port on WAN (fw4/nftables)."
-msgstr "自动在 WAN 侧放行探测到的公网端口（fw4/nftables）。"
+msgid "Max UDP Peers per Rule"
+msgstr "每条规则最大 UDP 对端数"
+
+msgid "Max TCP Connections per Rule"
+msgstr "每条规则最大 TCP 连接数"
+
+msgid "Automatic Firewall Rules"
+msgstr "自动防火墙放行"
+
+msgid "Accept the channel ports in the firewall automatically. The rules are added through UCI and removed again when the service stops."
+msgstr "自动在防火墙中放行通道端口。规则通过 UCI 写入，停服时自动清除。"
+
+msgid "Enabled"
+msgstr "启用"
+
+msgid "Rule Name"
+msgstr "规则名称"
+
+msgid "Protocol"
+msgstr "协议"
+
+msgid "UDP works behind any cone NAT. TCP punching is experimental and needs a cone NAT that keeps the mapping for outbound connections."
+msgstr "UDP 在所有锥形 NAT 下都可用。TCP 穿透为实验性功能，需要锥形 NAT 保持出站连接的映射。"
+
+msgid "Channel Port"
+msgstr "通道端口"
+
+msgid "Local port used to hold the mapping; inbound traffic is accepted on this port."
+msgstr "用于保活映射的本地端口，外部流量也从该端口进入。"
+
+msgid "Built-in Relay"
+msgstr "内置转发"
+
+msgid "Relay the channel to the LAN target below. Disable to only expose the mapping."
+msgstr "把通道转发到下面的内网目标；关闭则只暴露映射不转发。"
+
+msgid "LAN Target Address"
+msgstr "内网目标地址"
+
+msgid "IPv4 address or host name of the service to expose."
+msgstr "要暴露的内网服务 IPv4 地址或主机名。"
+
+msgid "LAN Target Port"
+msgstr "内网目标端口"
+
+msgid "Bind Source IP (optional)"
+msgstr "绑定源 IP（可选）"
+
+msgid "For multi-WAN setups: send the STUN traffic from this source address."
+msgstr "多拨环境：从该源地址发送 STUN 流量。"
+
+msgid "Bind Interface (optional)"
+msgstr "绑定网卡（可选）"
+
+msgid "Bind the channel to a specific interface, e.g. a second PPPoE link."
+msgstr "把通道绑定到指定网卡，例如第二条 PPPoE 线路。"
+
+msgid "Loading status…"
+msgstr "正在加载状态…"
+
+msgid "Loading..."
+msgstr "加载中..."
+
+msgid "Cannot read the status file - the service is probably not running."
+msgstr "读取状态文件失败，服务可能未运行。"
+
+msgid "Enable the service in Settings and press \"Save & Apply\"."
+msgstr "请在“设置”中启用服务并点击“保存并应用”。"
+
+msgid "State"
+msgstr "状态"
+
+msgid "NAT type:"
+msgstr "NAT 类型："
+
+msgid "Public address:"
+msgstr "公网地址："
+
+msgid "Public address: %s"
+msgstr "公网地址：%s"
+
+msgid "Detected:"
+msgstr "检测时间："
+
+msgid "via %s"
+msgstr "经由 %s"
+
+msgid "Name"
+msgstr "名称"
+
+msgid "Channel port"
+msgstr "通道端口"
+
+msgid "LAN target"
+msgstr "内网目标"
+
+msgid "Public mapping"
+msgstr "公网映射"
+
+msgid "Last keepalive"
+msgstr "最近保活"
+
+msgid "In / Out"
+msgstr "入 / 出"
+
+msgid "Last error"
+msgstr "最近错误"
+
+msgid "online"
+msgstr "在线"
+
+msgid "warning"
+msgstr "警告"
+
+msgid "error"
+msgstr "错误"
+
+msgid "down"
+msgstr "未运行"
+
+msgid "not detected"
+msgstr "未检测"
+
+msgid "just now"
+msgstr "刚刚"
+
+msgid "%d seconds ago"
+msgstr "%d 秒前"
+
+msgid "%d minutes ago"
+msgstr "%d 分钟前"
+
+msgid "%d hours ago"
+msgstr "%d 小时前"
+
+msgid "Restart"
+msgstr "重启"
+
+msgid "Stop"
+msgstr "停止"
+
+msgid "Start"
+msgstr "启动"
+
+msgid "Detect NAT Type"
+msgstr "检测 NAT 类型"
+
+msgid "View Log"
+msgstr "查看日志"
+
+msgid "Command \"%s\" executed."
+msgstr "已执行命令“%s”。"
+
+msgid "Command failed: %s"
+msgstr "命令执行失败：%s"
+
+msgid "NAT type detection"
+msgstr "NAT 类型检测"
+
+msgid "STUN server: %s"
+msgstr "STUN 服务器：%s"
+
+msgid "Detection failed, check the log."
+msgstr "检测失败，请查看日志。"
+
+msgid "Detection failed: %s"
+msgstr "检测失败：%s"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Log (last 300 lines)"
+msgstr "日志（最近 300 行）"
+
+msgid "no log yet"
+msgstr "暂无日志"
+
+msgid "Cannot read the log: %s"
+msgstr "无法读取日志：%s"

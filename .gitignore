@@ -1,3 +1,6 @@
 *.o
 stunpunchd
-tests/test_stun
+tests/.tmp/
+dist/
+*.apk
+*.ipk

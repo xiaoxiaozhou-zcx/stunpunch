@@ -2,29 +2,42 @@ name: build
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main ]
     tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
 
 env:
-  # ImmortalWrt SDK base; adjust when targeting another distro/version
-  SDK_BASE: https://downloads.immortalwrt.org/releases/25.12-SNAPSHOT/targets
+  # Pinned ImmortalWrt release.  The SDK file name differs per target, so it
+  # is resolved from the target directory listing instead of being hard coded.
+  RELEASE: 25.12.0
+  DOWNLOADS: https://downloads.immortalwrt.org/releases
 
 jobs:
+  test:
+    name: host tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc python3
+      - name: End-to-end tests
+        run: bash tests/test_e2e.sh
+
   build:
-    name: build (${{ matrix.target }}/${{ matrix.subtarget }})
+    name: package (${{ matrix.target }})
+    needs: test
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: armsr
-            subtarget: armv8      # aarch64
-          - target: armsr
-            subtarget: armv7
-          - target: x86
-            subtarget: 64
+        target:
+          - x86/64
+          - armsr/armv8
+          - ramips/mt7621
+          - mediatek/filogic
     steps:
       - uses: actions/checkout@v4
 
@@ -32,50 +45,90 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential clang flex bison g++ gawk \
-            gcc-multilib g++-multilib gettext git libncurses5-dev libssl-dev \
-            python3 rsync unzip zlib1g-dev file wget zstd
+            gettext git libncurses-dev libssl-dev python3 python3-setuptools \
+            python3-pip rsync swig unzip zlib1g-dev file wget zstd xz-utils
 
-      - name: Download OpenWrt SDK
+      - name: Resolve SDK file
+        id: sdk
         run: |
-          set -e
-          BASE="${SDK_BASE}/${{ matrix.target }}/${{ matrix.subtarget }}"
-          SDK=$(curl -fsSL "$BASE/" | grep -oE '(immortalwrt|openwrt)-sdk-[^"]+x86_64\.tar\.zst' | head -1)
-          if [ -z "$SDK" ]; then
-            echo "No SDK found at $BASE"; curl -fsSL "$BASE/" | head -50; exit 1
+          set -eu
+          BASE="${DOWNLOADS}/${RELEASE}/targets/${{ matrix.target }}"
+          FILE=$(curl -fsSL "$BASE/" | grep -oE 'href="[^"]*sdk[^"]*\.tar\.(zst|xz)"' | head -1 | sed 's/href="//;s/"$//')
+          if [ -z "$FILE" ]; then
+            echo "no SDK found in $BASE" >&2
+            exit 1
           fi
-          wget -q "$BASE/$SDK"
-          tar --zstd -xf "$SDK"
-          mv openwrt-sdk-* sdk
+          echo "url=${BASE}/${FILE}" >> "$GITHUB_OUTPUT"
+          echo "file=${FILE}" >> "$GITHUB_OUTPUT"
+          echo "target_name=$(echo '${{ matrix.target }}' | tr '/' '-')" >> "$GITHUB_OUTPUT"
 
-      - name: Feeds
+      - name: Cache SDK archive
+        uses: actions/cache@v4
+        with:
+          path: sdk-archive
+          key: sdk-${{ steps.sdk.outputs.file }}
+
+      - name: Download SDK
+        run: |
+          set -eu
+          mkdir -p sdk-archive
+          if [ ! -s "sdk-archive/${SDK_FILE}" ]; then
+            curl -fL --retry 3 -o "sdk-archive/${SDK_FILE}" "${SDK_URL}"
+          fi
+        env:
+          SDK_FILE: ${{ steps.sdk.outputs.file }}
+          SDK_URL: ${{ steps.sdk.outputs.url }}
+
+      - name: Extract SDK
+        run: |
+          set -eu
+          mkdir -p sdk
+          case "sdk-archive/${SDK_FILE}" in
+            *.zst) tar --zstd -xf "sdk-archive/${SDK_FILE}" -C sdk --strip-components=1 ;;
+            *.xz)  tar -xJf  "sdk-archive/${SDK_FILE}" -C sdk --strip-components=1 ;;
+          esac
+        env:
+          SDK_FILE: ${{ steps.sdk.outputs.file }}
+
+      - name: Prepare feeds
         working-directory: sdk
         run: |
-          # keep the SDK's own feeds.conf.default (distro-matched branches)
-          echo "src-link stunpunch $GITHUB_WORKSPACE" >> feeds.conf.default
           ./scripts/feeds update -a
-          ./scripts/feeds install -a
-          ./scripts/feeds install stunpunch luci-app-stunpunch
+          ./scripts/feeds install -a -p luci
+
+      - name: Link packages
+        working-directory: sdk
+        run: |
+          ln -s "$GITHUB_WORKSPACE/stunpunch" package/stunpunch
+          ln -s "$GITHUB_WORKSPACE/luci-app-stunpunch" package/luci-app-stunpunch
+          echo 'CONFIG_PACKAGE_stunpunch=y' >> .config
+          echo 'CONFIG_PACKAGE_luci-app-stunpunch=y' >> .config
           make defconfig
 
-      - name: Build packages
+      - name: Build
         working-directory: sdk
         run: |
-          make package/stunpunch/compile V=s
-          make package/luci-app-stunpunch/compile V=s
+          make -j"$(nproc)" package/stunpunch/compile package/luci-app-stunpunch/compile
 
       - name: Collect artifacts
         run: |
+          set -eu
           mkdir -p output
-          find sdk/bin/packages -name 'stunpunch*.apk' -exec cp {} output/ \;
-          ls -la output
+          find sdk/bin/packages -name '*.apk' -o -name '*.ipk' | while read -r f; do
+            cp "$f" "output/${TARGET_NAME}-$(basename "$f")"
+          done
+          ls -l output
+        env:
+          TARGET_NAME: ${{ steps.sdk.outputs.target_name }}
 
       - uses: actions/upload-artifact@v4
         with:
-          name: stunpunch-${{ matrix.target }}-${{ matrix.subtarget }}
-          path: output/*.apk
+          name: stunpunch-${{ steps.sdk.outputs.target_name }}
+          path: output/*
+          if-no-files-found: error
 
   release:
-    name: attach apk to release
+    name: attach packages to release
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -88,5 +141,7 @@ jobs:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.apk
+          files: |
+            dist/*.apk
+            dist/*.ipk
           generate_release_notes: true

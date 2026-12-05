@@ -1,123 +1,56 @@
-# luci-app-stunpunch — 任务规划（v0.1 草案）
+# 设计说明与路线图
 
-> 目标：在 ImmortalWrt 25.12 上实现类似 Lucky「STUN 内网穿透」的 LuCI 插件，开源到 GitHub。
-> 状态：**待需求确认**，确认后进入 M1。
+## 定位
 
----
+在 ImmortalWrt/OpenWrt 25.12 上实现 Lucky 风格的 STUN 内网穿透：**NAT 映射保活 + 公网端口暴露 + 内网转发**，不做双端 P2P 打洞。目标设备是家用路由器，约束是「小体积、少依赖、无需 Go/Node 运行时」。
 
-## 1. 功能对标（Lucky STUN 穿透模块）
-
-| 能力 | Lucky 原版 | 本插件计划 |
-|---|---|---|
-| STUN Binding 请求获取公网映射 IP:Port | ✅ | ✅ |
-| NAT 类型检测（Full Cone / Restricted / Port-Restricted / Symmetric） | ✅ | ✅ |
-| 穿透规则（多条，每条指定协议+监听端口） | ✅ | ✅ |
-| 简易模式 / 定制模式 | ✅ | ✅（简易为主，定制可选） |
-| UDP 穿透（打洞保活 + 入站转发到内网服务） | ✅ | ✅ 核心 |
-| TCP 穿透 | ✅ | ⚠️ 二期（需 raw socket/TPROXY，难度高） |
-| 穿透状态实时显示（公网端口、在线时长、流量） | ✅ | ✅ |
-| STUN 服务器自定义 + 内置公共列表 | ✅ | ✅ |
-| 日志 / 掉线重连 / 开机自启 | ✅ | ✅（procd） |
-
-> ⚠️ 重要原理说明（lucky 同款）：STUN 穿透只对**锥形 NAT** 有效；对称 NAT（Symmetric）通常无效。
-> 该功能本质是「NAT 映射保活 + 端口转发」，让路由器某个公网端口可达，常配合 WireGuard 等组网工具使用，
-> 而非双端 P2P 打洞（那是另一套协议）。
-
-## 2. 技术方案
+## 架构
 
 ```
-luci-app-stunpunch/
-├── Makefile                     # OpenWrt 包定义（include luci.mk）
-├── README.md / LICENSE (GPL-3.0)
-├── htdocs/luci-static/resources/view/stunpunch/
-│   ├── settings.js              # 全局设置（STUN 服务器、检测间隔）
-│   ├── rules.js                 # 穿透规则列表（增删改、启停）
-│   └── status.js                # 状态页（NAT 类型、公网端口、日志）
-├── po/zh_Hans/                  # 中文翻译（i18n）
-├── root/
-│   ├── etc/config/stunpunch     # UCI 默认配置
-│   ├── etc/init.d/stunpunch     # procd 服务
-│   ├── usr/sbin/stunpunchd      # 守护进程（核心）
-│   └── usr/share/
-│       ├── luci/menu.d/luci-app-stunpunch.json
-│       └── rpcd/acl.d/luci-app-stunpunch.json
-└── .github/workflows/build.yml  # SDK 多架构自动编译 apk
+LuCI (JS 视图)
+   │  UCI /etc/config/stunpunch
+   ▼
+/etc/init.d/stunpunch  ── 生成 /var/run/stunpunch/stunpunch.conf
+   │                   ── 维护 firewall 规则（stunpunch_<port>_<proto>）
+   ▼
+/usr/sbin/stunpunchd   ── 单进程单线程 poll 事件循环
+   ├── STUN 客户端（UDP / TCP）
+   ├── NAT 类型检测（双向映射对比 + CHANGE-REQUEST）
+   ├── 通道保活（UDP socket / TCP hold 连接）
+   ├── 内置转发（UDP peer socket / TCP 双向缓冲）
+   └── 状态输出 /var/run/stunpunch/status.json
 ```
 
-- **守护进程语言：Go（静态交叉编译）** —— 借鉴 lucky 的 STUN 实现思路，单二进制、并发模型好、跨架构编译方便；体积累计 ~2–4MB（upx 后更小）。备选：C（更省内存但开发慢）。
-- **配置**：UCI（`/etc/config/stunpunch`），前端通过 `rpcd`/`ubus` 读写，守护进程用 `uci` 同步。
-- **转发实现**：UDP 打洞 socket 保活 + `iptables/nftables` DNAT 到内网目标（ImmortalWrt 25.12 默认 fw4/nftables）。
-- **前端**：LuCI JS 视图（25.12 标准做法），menu.d + acl.d，无 Lua。
+守护进程不依赖 libuci：init 脚本把 UCI 拍平成行式配置，daemon 只做简单解析，便于单测和跨发行版复用。
 
-## 3. 里程碑任务
+## 关键设计取舍
 
-| # | 任务 | 产出 | 预估 |
-|---|---|---|---|
-| **M0** | 需求确认（本文档 §4 问题清单） | 确认后的规格 | — |
-| **M1** | 仓库骨架 + UCI 默认配置 + procd + 空 LuCI 页面跑通 | 空插件可装可显示菜单 | 0.5d |
-| **M2** | STUN 客户端核心：Binding 请求、公网映射获取、NAT 类型检测算法 | `stunpunchd` 单测通过 | 1–2d |
-| **M3** | 穿透引擎：UDP 保活打洞、多规则并发、fw4 转发规则注入/清理 | 真机穿透成功 | 1–2d |
-| **M4** | LuCI 界面：规则管理、状态页、日志、简易/定制模式 | 完整 UI | 1d |
-| **M5** | 打包 + GitHub Actions（x86_64/aarch64/armv7 SDK 编译 apk） | Release 自动出包 | 0.5d |
-| **M6** | 测试：cone NAT 实测、断线重连、开机自启、规则热更新 | 测试记录 | 1d |
-| **M7** | 开源发布：README（原理图+用法）、LICENSE、Issue 模板、v1.0 tag | GitHub 公开仓库 | 0.5d |
-
-## 4. 待确认需求（请逐条回复）
-
-1. **功能范围**：只做 STUN 穿透模块，还是要带上 lucky 其他功能（DDNS、Web 服务、计划任务）？→ 默认：**只做 STUN 穿透**。
-2. **使用场景**：暴露内网服务（如 NAS）到公网？还是配合 WireGuard 建隧道？→ 决定转发目标是「本机端口」还是「内网任意主机:端口」。
-3. **协议**：一期 UDP only，TCP 二期？（TCP 打洞在 OpenWrt 上需要 raw socket，工作量翻倍）
-4. **技术栈**：Go 守护进程（推荐）还是 C？
-5. **目标架构**：x86_64 + aarch64 优先？还是还要 armv7/mips？
-6. **仓库命名**：`luci-app-stunpunch`？GitHub 仓库放哪个账号/组织下？
-7. **许可证**：GPL-3.0（与 OpenWrt 生态兼容，推荐）？
-8. **界面语言**：中文为主 + 英文 i18n？
-
-## 5. 风险提示
-
-- **对称 NAT 不可穿透**——必须在 UI 明确提示，避免用户误判插件故障。
-- **fw4/nftables 规则生命周期**：必须在 stop/reload 时彻底清理，否则残留规则影响网络。
-- **STUN 服务器依赖**：内置公共服务器列表可能失效，需支持自定义 + 自动切换。
-- **TCP 穿透成功率低**：二期再做，先文档说明。
-
----
-
-## 📌 实时进度（持续更新）
-
-> 更新时间：2026-12-05 13:38
-
-| 里程碑 | 状态 | 备注 |
+| 问题 | 做法 | 原因 |
 |---|---|---|
-| M0 需求确认 | ✅ 完成 | STUN穿透/内网服务暴露、C语言、aarch64、UDP先行TCP为主、GPL-3.0、中英i18n |
-| M1 项目骨架 | ✅ 完成 | Makefile/UCI/procd/menu/acl 全部就绪 |
-| M2 STUN 核心 | ✅ 完成 | Binding/映射发现/NAT检测；UDP实测通过、TCP mock验证通过 |
-| M3 穿透引擎 | ✅ 完成 | UDP保活打洞+内置转发+fw4放行+通道检测（TCP实验性同架构实现） |
-| M4 LuCI 界面 | ✅ 完成 | 状态页/穿透规则(仿lucky)/设置 + zh_Hans 翻译，JS 语法检查通过 |
-| M5 CI 自动编译 | ✅ 配置完成 | 25.12-SNAPSHOT SDK 路径已修正；Actions 限额期间改用本地 SDK 验证 |
-| M6 真机测试 | ⏳ 待进行 | 需 ImmortalWrt 25.12 真机/虚拟机 |
-| M7 开源发布 | 🔄 进行中 | 仓库已建，代码已推送，README 待完善 |
+| NAT 类型判定的假阳性 | 第二个服务器探测复用**同一个 socket** | 新 socket 会换本地端口，任何 NAT 都会被误判为对称型 |
+| 全锥形 vs 受限锥形 | `CHANGE-REQUEST` 并校验响应源地址 | 只看「有没有回包」会把服务器重传误判成全锥形 |
+| 外部端口 vs 防火墙端口 | 放行**本地通道端口** | fw4 的 input 链在 DNAT 之后，看到的已是本地端口 |
+| 防火墙持久化 | 写 UCI `config rule`，而不是运行时 `nft insert` | `fw4 reload` 会清掉运行时规则；UCI 规则可持久、可清理 |
+| 保活期间的外部数据 | STUN 收包循环里把非 STUN 包交给转发回调 | 否则保活那几毫秒内的入站数据会被丢掉 |
+| UDP 并发 | 每个外部对端一个 socket（LRU 上限） | 单 socket `sendto` 到目标无法区分回包归属 |
+| TCP 端口复用 | 监听 socket 与 hold 连接都开 `SO_REUSEPORT` | 同一端口既要接客又要出站建连 |
+| STUN 服务器故障 | 列表轮询 + 记住上次可用项 | 单个公共服务器挂掉不应让整机失联 |
 
-### 已验证测试
-- [x] UDP STUN Binding → 公网映射发现（真实服务器 stun.miwifi.com）：`47.94.238.243:55115` ✅
-- [x] NAT 类型检测：正确识别对称型 NAT ✅
-- [x] TCP STUN Binding（RFC 4571 帧格式）：本地 mock 服务器闭环验证 ✅
-- [x] C 代码编译：gcc -Wall 通过 ✅
-- [x] 守护进程端到端（保活+映射发现+状态JSON）：external=47.95.9.165:16905, online=true ✅
-- [ ] LuCI 页面渲染
-- [ ] apk 打包安装
-- [ ] 真机打洞穿透（ImmortalWrt 25.12 路由器实测）
+## 已知限制
 
-### 继续开发指引
-1. **本地 SDK 构建**：`sh .openclaw/tmp/autopipe.sh` 或按 README「从源码编译」章节手动执行
-2. **真机测试清单**：安装 apk → LuCI 启用 → 添加 UDP 规则 → 状态页确认公网地址 → 外网访问验证
-3. **TCP 穿透全链路**：沙箱出站 TCP 3478 被封锁，需真机验证（代码路径已用 mock 服务器验证正确）
-4. **CI**：Actions 额度恢复后 push 即可自动出包（.github/workflows/build.yml）
+- 对称型 NAT 无法穿透（原理限制）
+- TCP 通道为实验性，依赖具体固件的 NAT 行为
+- 仅 IPv4；IPv6 有公网地址时不需要 STUN，暂未纳入
+- 单进程单线程：规则数、并发 peer 数有上限（默认 64 条规则 / 每条 16 peer、16 连接）
+- 无 UPnP/NAT-PMP 回退（后续可加）
 
-### 已知限制
-- TCP 打洞依赖锥形 NAT + SO_REUSEPORT，实验性
-- 对称型 NAT 不可穿透（UI 明确提示）
-- 沙箱出站 TCP 3478 被封锁，TCP 全链路需真机验证
+## 路线图
 
-### 13:38 状态快照（会话收尾）
-- 本地 SDK 交叉编译因沙箱缺 gawk/rsync/file/ncurses 且无 root 未完成（build.log 已存 dist/）
-- 真机构建只需按 README 安装宿主依赖即可，代码本身 gcc 编译零告警、端到端测试已通过
+1. **v1.1（当前）**：统一两个分支的内核与界面，修 NAT 检测/防火墙/TCP 帧格式问题，CI 恢复多架构 apk 构建
+2. v1.2：状态页增加历史曲线（公网端口变化）、按规则限速
+3. v1.3：IPv6 直出模式（无 NAT 时跳过 STUN）
+4. 后续：UPnP/NAT-PMP 回退、多 WAN 自动选路
+
+## 历史说明
+
+仓库曾有两个独立起点的分支：`main`（模块化 C，三页 LuCI，fw4 直接调 nft）与 `stunnat-plugin`（单文件内核，状态/日志/测试更完整）。两者无共同祖先，直接 `git merge` 只会得到无关历史冲突。v1.1 采用「stunnat 内核 + main 的包结构与三页 UI」重写，统一命名为 stunpunch，并保留 `stunnat-plugin` 分支作为参考。
