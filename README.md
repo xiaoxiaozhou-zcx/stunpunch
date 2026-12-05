@@ -77,7 +77,7 @@ bash tests/test_e2e.sh
 
 ## 使用
 
-1. LuCI → 服务 → **STUN Punch** → 设置：启用，填写 STUN 服务器（`host:port`，至少两个才能识别对称型）
+1. LuCI → 服务 → **STUN Punch** → 设置：启用，填写 STUN 服务器（`host:port`，支持一次粘贴多个，换行/空格/逗号分隔；至少两个才能识别对称型）
 2. 穿透规则：添加规则，选择 UDP/TCP、通道端口（建议 >10240）、内网目标地址与端口
 3. 状态页查看探测到的 **公网地址** 和 NAT 类型，把 `公网IP:端口` 给外网访问者
 4. 常见玩法：暴露 WireGuard 的 UDP 端口做 P2P 组网；暴露 NAS 的 Web/管理端口
@@ -92,7 +92,7 @@ stun_server stun.example.com 3478
 interval 25
 nat_interval 1800
 max_peers 16
-max_conns 16
+max_conns 8
 status_file /var/run/stunpunch/status.json
 log_file /var/log/stunpunch.log
 rule nas udp 20000 192.168.1.100 5000 1 - -
@@ -135,7 +135,9 @@ stunpunchd -c ... --nat-test --json                 # 机器可读
 
 **Q: 老固件（iptables/fw3）能用吗？** 自动放行是写 UCI 规则交给 **fw4（nftables）** 执行的，25.12 默认就是 fw4；fw3/iptables 环境不会自动放行，需要自己开放通道端口。
 
-**Q: 为什么 TCP 是实验性？** TCP 打洞依赖 NAT 对出站连接的映射保持与 `SO_REUSEPORT` 行为，不同固件差异较大，且需要保活连接持续存在。
+**Q: TCP 规则的状态页为什么有时不显示公网端口？** TCP 映射只能通过一条从同一本地端口出站的保活连接，向 **支持 STUN over TCP** 的服务器查询才能学到。多数公共 STUN（miwifi、cloudflare 等）只开 UDP；列表里没有任何支持 TCP 的服务器时，外网端口就是未知的，此时不会拿本地监听端口冒充。加一台支持 TCP 3478 的 STUN 后，状态页会显示真实的外部端口。NAT 类型为“无 NAT（公网直出）”时外部端口就是本地端口，可以直接显示。
+
+**Q: 为什么 TCP 是实验性？** TCP 打洞依赖 NAT 对出站连接的映射保持与 `SO_REUSEPORT` 行为，不同固件差异较大，且需要保活连接持续存在；没有 TCP STUN 服务器时也学不到外部端口。
 
 ## 协议
 

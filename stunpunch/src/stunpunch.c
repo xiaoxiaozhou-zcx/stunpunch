@@ -120,6 +120,7 @@ struct rule {
 	int fd;			/* UDP mapping socket / TCP listener */
 	int hold_fd;		/* TCP hold connection */
 	int hold_state;		/* 0 idle, 1 connecting, 2 connected */
+	int hold_srv;		/* STUN server index currently used for hold */
 	time_t hold_retry;
 
 	char mapped_ip[INET_ADDRSTRLEN];
@@ -932,6 +933,8 @@ static int rule_open(struct rule *r, char *err, size_t errlen)
 	r->peer_count = r->conn_count = 0;
 	r->next_keepalive = time(NULL);
 	r->hold_retry = 0;
+	r->hold_srv = 0;
+	r->last_keepalive = time(NULL);
 	r->state = ST_OK;
 	return 0;
 }
@@ -1393,52 +1396,27 @@ static int stun_learn_mapping(int fd, struct sockaddr_in *mapped,
 	return -1;
 }
 
+static void hold_update_mapped(struct rule *r);
+
+static void hold_next_server(struct rule *r)
+{
+	if (g_nservers > 0)
+		r->hold_srv = (r->hold_srv + 1) % g_nservers;
+}
+
 static void hold_connect(struct rule *r)
 {
 	char err[128] = "";
-	struct sockaddr_in srv;
-	int ok = 0;
-
-	for (int t = 0; t < g_nservers; t++) {
-		int i = (g_srv_last + t) % g_nservers;
-		if (resolve4(g_servers[i].host, g_servers[i].port, &srv,
-			     err, sizeof(err)) == 0) {
-			ok = 1;
-			break;
-		}
-	}
-	if (!ok) {
-		snprintf(r->last_error, sizeof(r->last_error), "%s",
-			 err[0] ? err : "no STUN server configured");
-		r->state = ST_ERR;
-		r->hold_retry = time(NULL) + 30;
-		return;
-	}
-
-	int fd = socket(AF_INET, SOCK_STREAM, 0);
-	if (fd < 0) {
-		r->hold_retry = time(NULL) + 5;
-		return;
-	}
-
-	int one = 1;
-	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-#ifdef SO_REUSEPORT
-	setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one));
-#endif
-#ifdef SO_BINDTODEVICE
-	if (r->bind_device[0] &&
-	    setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE,
-		       r->bind_device, strlen(r->bind_device) + 1) < 0) {
-		snprintf(r->last_error, sizeof(r->last_error),
-			 "hold bind device %s: %s", r->bind_device, strerror(errno));
-		close(fd);
-		r->hold_retry = time(NULL) + 30;
-		return;
-	}
-#endif
-
 	struct sockaddr_in bindaddr;
+	int tried = 0;
+
+	if (g_nservers <= 0) {
+		snprintf(r->last_error, sizeof(r->last_error),
+			 "no STUN server configured");
+		r->hold_retry = time(NULL) + 30;
+		return;
+	}
+
 	memset(&bindaddr, 0, sizeof(bindaddr));
 	bindaddr.sin_family = AF_INET;
 	bindaddr.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -1447,29 +1425,82 @@ static void hold_connect(struct rule *r)
 	    inet_pton(AF_INET, r->bind_ip, &bindaddr.sin_addr) != 1) {
 		snprintf(r->last_error, sizeof(r->last_error),
 			 "invalid bind_ip %s", r->bind_ip);
-		close(fd);
 		r->hold_retry = time(NULL) + 30;
 		return;
 	}
 
-	if (bind(fd, (struct sockaddr *)&bindaddr, sizeof(bindaddr)) < 0) {
-		logmsg("[%s] hold bind %s:%u failed: %s", r->name,
-		       r->bind_ip[0] ? r->bind_ip : "0.0.0.0",
-		       r->listen_port, strerror(errno));
-		close(fd);
-		r->hold_retry = time(NULL) + 30;
-		return;
-	}
-	set_nonblock(fd);
+	/*
+	 * TCP mappings have to be learned over a TCP connection to a STUN
+	 * server.  Most public servers only listen on UDP, so walk the list:
+	 * a refused or broken connection moves on to the next entry instead
+	 * of retrying the same dead server forever.
+	 */
+	for (int t = 0; t < g_nservers; t++) {
+		int i = (r->hold_srv + t) % g_nservers;
+		struct sockaddr_in srv;
+		int fd, one = 1, rc;
 
-	int rc = connect(fd, (struct sockaddr *)&srv, sizeof(srv));
-	if (rc < 0 && errno != EINPROGRESS) {
-		close(fd);
-		r->hold_retry = time(NULL) + 5;
+		if (resolve4(g_servers[i].host, g_servers[i].port, &srv,
+			     err, sizeof(err)) < 0)
+			continue;
+		tried = 1;
+
+		fd = socket(AF_INET, SOCK_STREAM, 0);
+		if (fd < 0) {
+			r->hold_retry = time(NULL) + 5;
+			return;
+		}
+		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+#ifdef SO_REUSEPORT
+		setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one));
+#endif
+#ifdef SO_BINDTODEVICE
+		if (r->bind_device[0] &&
+		    setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE,
+			       r->bind_device, strlen(r->bind_device) + 1) < 0) {
+			snprintf(r->last_error, sizeof(r->last_error),
+				 "hold bind device %s: %s", r->bind_device,
+				 strerror(errno));
+			close(fd);
+			r->hold_retry = time(NULL) + 30;
+			return;
+		}
+#endif
+		if (bind(fd, (struct sockaddr *)&bindaddr, sizeof(bindaddr)) < 0) {
+			logmsg("[%s] hold bind %s:%u failed: %s", r->name,
+			       r->bind_ip[0] ? r->bind_ip : "0.0.0.0",
+			       r->listen_port, strerror(errno));
+			close(fd);
+			r->hold_retry = time(NULL) + 30;
+			return;
+		}
+		set_nonblock(fd);
+
+		rc = connect(fd, (struct sockaddr *)&srv, sizeof(srv));
+		if (rc < 0 && errno != EINPROGRESS) {
+			close(fd);
+			continue;
+		}
+
+		r->hold_srv = i;
+		r->hold_fd = fd;
+		r->hold_state = (rc == 0) ? 2 : 1;
+		if (rc == 0)
+			hold_update_mapped(r);
 		return;
 	}
-	r->hold_fd = fd;
-	r->hold_state = (rc == 0) ? 2 : 1;
+
+	if (strcmp(g_nat.type, "none") == 0) {
+		/* No NAT: the listener is already the public endpoint. */
+		r->state = ST_OK;
+		r->last_error[0] = '\0';
+	} else {
+		snprintf(r->last_error, sizeof(r->last_error), "%s",
+			 !tried ? (err[0] ? err : "no STUN server resolvable")
+				: "no STUN server accepted TCP");
+		r->state = ST_WARN;
+	}
+	r->hold_retry = time(NULL) + 30;
 }
 
 static void hold_update_mapped(struct rule *r)
@@ -1479,8 +1510,17 @@ static void hold_update_mapped(struct rule *r)
 
 	if (stun_query_tcp(r->hold_fd, KEEPALIVE_MS, &mapped, err, sizeof(err)) < 0) {
 		snprintf(r->last_error, sizeof(r->last_error), "%s", err);
-		r->state = ST_WARN;
+		hold_next_server(r);
 		hold_close(r);
+		r->hold_retry = time(NULL) + 10;
+		if (strcmp(g_nat.type, "none") == 0) {
+			/* Public address: the local port is already reachable,
+			 * no TCP mapping needs to be learned. */
+			r->state = ST_OK;
+			r->last_error[0] = '\0';
+		} else {
+			r->state = ST_WARN;
+		}
 		return;
 	}
 
@@ -1583,9 +1623,31 @@ static void write_status(void)
 		json_escape(esc, sizeof(esc), r->target_host);
 		sb_printf(&sb, "\"target_host\": \"%s\", \"target_port\": %u, ",
 			  esc, r->target_port);
-		json_escape(esc, sizeof(esc), r->mapped_ip);
+
+		/* A TCP rule learns its mapping over the hold connection.  Some
+		 * STUN servers do not speak STUN over TCP; only when this host
+		 * really owns a public address (NAT type none) is the local
+		 * listen port also the external port, so only then fall back to
+		 * it.  Behind a NAT the external port is unknown and must not be
+		 * guessed. */
+		const char *mapped_ip = r->mapped_ip;
+		uint16_t mapped_port = r->mapped_port;
+		char map_hint[128];
+
+		map_hint[0] = '\0';
+		if (r->proto == PROTO_TCP && mapped_port == 0 &&
+		    g_nat.tested_at && g_nat.public_ip[0]) {
+			if (strcmp(g_nat.type, "none") == 0) {
+				mapped_ip = g_nat.public_ip;
+				mapped_port = r->listen_port;
+			} else {
+				snprintf(map_hint, sizeof(map_hint),
+					 "TCP 映射未知：STUN over TCP 不可用，需手动端口映射或改用 UDP");
+			}
+		}
+		json_escape(esc, sizeof(esc), mapped_ip);
 		sb_printf(&sb, "\"mapped_ip\": \"%s\", \"mapped_port\": %u, ",
-			  esc, r->mapped_port);
+			  esc, mapped_port);
 		sb_printf(&sb, "\"state\": \"%s\", ", state);
 		sb_printf(&sb, "\"last_keepalive\": %lld, ",
 			  (long long)r->last_keepalive);
@@ -1594,7 +1656,8 @@ static void write_status(void)
 		sb_printf(&sb, "\"bytes_in\": %llu, \"bytes_out\": %llu, ",
 			  (unsigned long long)r->bytes_in,
 			  (unsigned long long)r->bytes_out);
-		json_escape(esc, sizeof(esc), r->last_error);
+		json_escape(esc, sizeof(esc),
+			    map_hint[0] ? map_hint : r->last_error);
 		sb_printf(&sb, "\"last_error\": \"%s\"}", esc);
 		sb_add(&sb, i + 1 < g_rule_count ? ",\n" : "\n");
 	}
@@ -1664,6 +1727,7 @@ static void dispatch(struct slot *s)
 			break;
 		if (s->pfd.revents & (POLLERR | POLLHUP)) {
 			logmsg("[%s] hold connection lost", r->name);
+			hold_next_server(r);
 			hold_close(r);
 			break;
 		}
@@ -1674,6 +1738,7 @@ static void dispatch(struct slot *s)
 			if (soerr) {
 				snprintf(r->last_error, sizeof(r->last_error),
 					 "hold connect: %s", strerror(soerr));
+				hold_next_server(r);
 				hold_close(r);
 			} else {
 				r->hold_state = 2;

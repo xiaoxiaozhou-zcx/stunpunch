@@ -17,10 +17,10 @@ return view.extend({
 		o.default = '0';
 		o.rmempty = false;
 
-		o = s.option(form.DynamicList, 'stun_server', _('STUN Servers'));
-		o.datatype = 'hostport';
-		o.placeholder = 'stun.example.com:3478';
-		o.description = _('Servers used to hold the mappings and to detect the NAT type, tried in order. At least two servers are needed to tell symmetric NAT apart.');
+		o = s.option(form.TextValue, 'stun_server_raw', _('STUN Servers'));
+		o.rows = 6;
+		o.placeholder = 'stun.miwifi.com:3478\nstun.cloudflare.com:3478';
+		o.description = _('Paste one or more servers, one per line or separated by spaces/commas. Format host:port. They are tried in order; at least two are needed to tell symmetric NAT apart.');
 
 		o = s.option(form.Value, 'interval', _('Keepalive Interval (seconds)'));
 		o.datatype = 'range(5,300)';

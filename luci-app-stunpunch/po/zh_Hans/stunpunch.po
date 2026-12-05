@@ -50,8 +50,8 @@ msgstr "启用 STUN 穿透"
 msgid "STUN Servers"
 msgstr "STUN 服务器"
 
-msgid "Servers used to hold the mappings and to detect the NAT type, tried in order. At least two servers are needed to tell symmetric NAT apart."
-msgstr "用于保活映射和检测 NAT 类型的服务器，按顺序尝试。至少配置两个服务器才能识别对称型 NAT。"
+msgid "Paste one or more servers, one per line or separated by spaces/commas. Format host:port. They are tried in order; at least two are needed to tell symmetric NAT apart."
+msgstr "支持一次粘贴多个服务器，每行一个，或用空格/逗号分隔，格式 host:port，按顺序尝试。至少配置两个服务器才能识别对称型 NAT。"
 
 msgid "Keepalive Interval (seconds)"
 msgstr "保活间隔（秒）"
