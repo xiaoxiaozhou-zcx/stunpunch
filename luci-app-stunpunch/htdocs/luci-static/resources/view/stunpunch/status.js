@@ -133,6 +133,7 @@ function renderSummary(status) {
 	var upnp = totals.upnp_mapped || 0;
 	var totalIn = totals.bytes_in || 0;
 	var totalOut = totals.bytes_out || 0;
+	var keep = status.keepalive || {};
 
 	if (!tcp)
 		rules.forEach(function(r) { tcp += (r.conns || 0); });
@@ -157,7 +158,12 @@ function renderSummary(status) {
 		infoRow(_('Virtual memory:'), fmtKb(system.vsz_kb)),
 		infoRow(_('Concurrent connections:'), '%d TCP / %d UDP'.format(tcp, udp)),
 		infoRow(_('Cumulative traffic:'), '%s in / %s out'.format(fmtBytes(totalIn), fmtBytes(totalOut))),
-		infoRow(_('Uptime:'), fmtDuration(status.uptime || 0))
+		infoRow(_('Uptime:'), fmtDuration(status.uptime || 0)),
+		keep.auto ? infoRow(_('Keepalive:'), 'UDP %ds / TCP %ds%s'.format(
+			(keep.udp && keep.udp.interval) || 0,
+			(keep.tcp && keep.tcp.interval) || 0,
+			((keep.udp && keep.udp.state === 'measuring') ||
+			 (keep.tcp && keep.tcp.state === 'measuring')) ? _(' (measuring)') : '')) : ''
 	]);
 
 	return E('div', {

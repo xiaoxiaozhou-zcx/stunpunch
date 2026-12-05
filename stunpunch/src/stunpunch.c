@@ -201,6 +201,9 @@ static int g_nprio, g_prio_cap;
 static char g_priority_file[256];
 
 static int g_interval = 25;
+static int g_auto_keepalive;
+static int g_udp_interval = 10;
+static int g_tcp_interval = 10;
 static int g_nat_interval = 1800;
 static int g_max_peers = 16;
 static int g_max_conns = 8;
@@ -1034,6 +1037,356 @@ static void nat_detect(void)
 	g_nat = ni;
 	logmsg("NAT detect: %s, public %s:%u (%s)", ni.type_text, ni.public_ip,
 	       ni.public_port, ni.server);
+}
+
+/* ------------------------------------------------------------------ */
+/* automatic keepalive interval                                        */
+/*                                                                     */
+/* STUN servers do not expose NAT idle timeouts, so the only reliable  */
+/* way is to measure how long a mapping survives without traffic.  A   */
+/* dedicated UDP/TCP probe socket is used; the traffic-carrying rule   */
+/* keeps using the low startup interval meanwhile.                     */
+/* ------------------------------------------------------------------ */
+
+#define AUTO_START_INTERVAL 10
+#define AUTO_MIN_INTERVAL   10
+#define AUTO_MAX_INTERVAL   120
+#define AUTO_MAX_GAP        300
+#define AUTO_RECHECK_SECONDS (6 * 3600)
+
+struct auto_probe {
+	int proto;
+	int enabled;		/* at least one rule of this protocol */
+	int fd;
+	int state;		/* 0 idle, 1 measuring, 2 done/waiting recheck */
+	time_t next;		/* next probe time */
+	time_t recheck;		/* next measurement cycle */
+	int gap;		/* current idle gap being tested */
+	int last_good;		/* largest gap that kept the same mapping */
+	int measured;		/* resulting keepalive interval */
+	uint16_t base_port;	/* mapped port at the start of a cycle */
+	int srv_idx;
+	char server[300];
+	char last_error[128];
+};
+
+static struct auto_probe g_auto_udp = { .proto = PROTO_UDP, .fd = -1 };
+static struct auto_probe g_auto_tcp = { .proto = PROTO_TCP, .fd = -1 };
+
+static int auto_has_proto(int proto)
+{
+	for (int i = 0; i < g_rule_count; i++)
+		if (g_rules[i].proto == proto)
+			return 1;
+	return 0;
+}
+
+static int auto_clamp_interval(int v)
+{
+	if (v < AUTO_MIN_INTERVAL)
+		v = AUTO_MIN_INTERVAL;
+	if (v > AUTO_MAX_INTERVAL)
+		v = AUTO_MAX_INTERVAL;
+	return v;
+}
+
+static void auto_apply_interval(int proto, int interval)
+{
+	time_t now = time(NULL);
+
+	interval = auto_clamp_interval(interval);
+	if (proto == PROTO_UDP)
+		g_udp_interval = interval;
+	else
+		g_tcp_interval = interval;
+
+	/* Do not wait for the old, longer timer to expire. */
+	for (int i = 0; i < g_rule_count; i++) {
+		struct rule *r = &g_rules[i];
+		if (r->proto == proto && r->next_keepalive > now + interval)
+			r->next_keepalive = now + interval;
+	}
+}
+
+static void auto_probe_close(struct auto_probe *p)
+{
+	if (p->fd >= 0)
+		close(p->fd);
+	p->fd = -1;
+	p->state = 0;
+}
+
+static void auto_probe_finish(struct auto_probe *p, time_t now)
+{
+	int interval = p->last_good > 0 ? p->last_good / 3 : g_interval;
+
+	auto_probe_close(p);
+	interval = auto_clamp_interval(interval);
+	p->measured = interval;
+	p->state = 2;
+	p->recheck = now + AUTO_RECHECK_SECONDS;
+	/* Apply even when the probe only established a lower bound. */
+	auto_apply_interval(p->proto, interval);
+	logmsg("auto keepalive %s: gap %ds, interval %ds (%s)",
+	       p->proto == PROTO_UDP ? "udp" : "tcp", p->last_good, interval,
+	       p->last_error[0] ? p->last_error : "mapping survived");
+}
+
+/* Bind the probe like the first rule of the same protocol: this keeps
+ * multi-WAN setups from probing the wrong line. */
+static int auto_bind_probe(int fd, int proto)
+{
+	struct sockaddr_in src;
+
+	for (int i = 0; i < g_rule_count; i++) {
+		struct rule *r = &g_rules[i];
+		if (r->proto != proto)
+			continue;
+#ifdef SO_BINDTODEVICE
+		if (r->bind_device[0] &&
+		    setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, r->bind_device,
+			       strlen(r->bind_device) + 1) < 0)
+			return -1;
+#endif
+		if (r->bind_ip[0]) {
+			memset(&src, 0, sizeof(src));
+			src.sin_family = AF_INET;
+			if (inet_pton(AF_INET, r->bind_ip, &src.sin_addr) != 1)
+				return -1;
+			if (bind(fd, (struct sockaddr *)&src, sizeof(src)) < 0)
+				return -1;
+		}
+		return 0;
+	}
+	return 0;
+}
+
+static int auto_udp_query(struct auto_probe *p, uint16_t *port,
+			  char *err, size_t errlen)
+{
+	struct sockaddr_in srv, mapped, from;
+
+	if (g_nservers <= 0)
+		return -1;
+	if (p->srv_idx < 0 || p->srv_idx >= g_nservers)
+		p->srv_idx = g_srv_last >= 0 && g_srv_last < g_nservers ?
+			g_srv_last : 0;
+	if (resolve4(g_servers[p->srv_idx].host, g_servers[p->srv_idx].port,
+		     &srv, err, errlen) < 0)
+		return -1;
+	if (stun_query_udp(p->fd, &srv, 0, KEEPALIVE_MS, &mapped, &from,
+			   NULL, NULL, err, errlen) < 0)
+		return -1;
+	*port = ntohs(mapped.sin_port);
+	return *port ? 0 : -1;
+}
+
+static int auto_tcp_open(struct auto_probe *p)
+{
+	for (int t = 0; t < g_nservers; t++) {
+		int i = (p->srv_idx + t) % g_nservers;
+		struct sockaddr_in srv;
+		char err[128] = "";
+		int fd;
+
+		if (resolve4(g_servers[i].host, g_servers[i].port, &srv,
+			     err, sizeof(err)) < 0)
+			continue;
+		fd = socket(AF_INET, SOCK_STREAM, 0);
+		if (fd < 0)
+			return -1;
+		if (auto_bind_probe(fd, PROTO_TCP) < 0) {
+			close(fd);
+			continue;
+		}
+		set_nonblock(fd);
+		if (connect(fd, (struct sockaddr *)&srv, sizeof(srv)) < 0 &&
+		    errno != EINPROGRESS) {
+			close(fd);
+			continue;
+		}
+		struct pollfd pfd = { .fd = fd, .events = POLLOUT };
+		if (poll(&pfd, 1, KEEPALIVE_MS) <= 0) {
+			close(fd);
+			continue;
+		}
+		int soerr = 0;
+		socklen_t sl = sizeof(soerr);
+		getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &sl);
+		if (soerr) {
+			close(fd);
+			continue;
+		}
+		p->fd = fd;
+		p->srv_idx = i;
+		snprintf(p->server, sizeof(p->server), "%s:%u",
+			 g_servers[i].host, g_servers[i].port);
+		return 0;
+	}
+	return -1;
+}
+
+static int auto_tcp_query(struct auto_probe *p, uint16_t *port,
+			  char *err, size_t errlen)
+{
+	struct sockaddr_in mapped;
+
+	if (p->fd < 0)
+		return -1;
+	if (stun_query_tcp(p->fd, KEEPALIVE_MS, &mapped, err, errlen) < 0)
+		return -1;
+	*port = ntohs(mapped.sin_port);
+	return *port ? 0 : -1;
+}
+
+static void auto_probe_begin(struct auto_probe *p, time_t now)
+{
+	uint16_t port = 0;
+	char err[128] = "";
+
+	auto_probe_close(p);
+	p->gap = AUTO_START_INTERVAL;
+	p->last_good = 0;
+	p->base_port = 0;
+	p->next = now;
+	p->server[0] = '\0';
+	p->last_error[0] = '\0';
+	p->state = 1;
+
+	if (p->proto == PROTO_UDP) {
+		p->fd = socket(AF_INET, SOCK_DGRAM, 0);
+		if (p->fd < 0 || auto_bind_probe(p->fd, PROTO_UDP) < 0) {
+			snprintf(p->last_error, sizeof(p->last_error),
+				 "probe socket: %s", strerror(errno));
+			auto_probe_finish(p, now);
+			return;
+		}
+	} else {
+		if (auto_tcp_open(p) < 0) {
+			snprintf(p->last_error, sizeof(p->last_error),
+				 "no TCP STUN server accepted");
+			auto_probe_finish(p, now);
+			return;
+		}
+	}
+
+	if (p->proto == PROTO_UDP) {
+		if (auto_udp_query(p, &port, err, sizeof(err)) < 0) {
+			snprintf(p->last_error, sizeof(p->last_error), "%s", err);
+			auto_probe_finish(p, now);
+			return;
+		}
+	} else {
+		if (auto_tcp_query(p, &port, err, sizeof(err)) < 0) {
+			snprintf(p->last_error, sizeof(p->last_error), "%s", err);
+			auto_probe_finish(p, now);
+			return;
+		}
+	}
+
+	p->base_port = port;
+	if (p->proto == PROTO_UDP) {
+		struct sockaddr_in srv;
+		if (resolve4(g_servers[p->srv_idx].host, g_servers[p->srv_idx].port,
+			     &srv, err, sizeof(err)) == 0)
+			snprintf(p->server, sizeof(p->server), "%s:%u",
+				 g_servers[p->srv_idx].host,
+				 g_servers[p->srv_idx].port);
+	}
+	p->next = now + p->gap;
+	logmsg("auto keepalive %s: probing %s, base port %u",
+	       p->proto == PROTO_UDP ? "udp" : "tcp", p->server, p->base_port);
+}
+
+static void auto_probe_tick(struct auto_probe *p, time_t now)
+{
+	uint16_t port = 0;
+	char err[128] = "";
+
+	if (!g_auto_keepalive || !p->enabled)
+		return;
+	if (p->state == 2) {
+		if (p->recheck <= now)
+			auto_probe_begin(p, now);
+		return;
+	}
+	if (p->state != 1 || now < p->next)
+		return;
+
+	int rc = p->proto == PROTO_UDP ?
+		auto_udp_query(p, &port, err, sizeof(err)) :
+		auto_tcp_query(p, &port, err, sizeof(err));
+
+	if (rc < 0) {
+		snprintf(p->last_error, sizeof(p->last_error), "%s",
+			 err[0] ? err : "probe failed");
+		auto_probe_finish(p, now);
+		return;
+	}
+
+	/* A new public port means the old mapping expired sometime after
+	 * the previous good gap. */
+	if (port != p->base_port) {
+		snprintf(p->last_error, sizeof(p->last_error),
+			 "mapping changed after %ds", p->last_good);
+		auto_probe_finish(p, now);
+		return;
+	}
+
+	p->last_good = p->gap;
+	if (p->gap >= AUTO_MAX_GAP) {
+		auto_probe_finish(p, now);
+		return;
+	}
+	p->gap *= 2;
+	if (p->gap > AUTO_MAX_GAP)
+		p->gap = AUTO_MAX_GAP;
+	p->next = now + p->gap;
+}
+
+static void auto_keepalive_init(void)
+{
+	g_auto_udp.enabled = auto_has_proto(PROTO_UDP);
+	g_auto_tcp.enabled = auto_has_proto(PROTO_TCP);
+
+	auto_probe_close(&g_auto_udp);
+	auto_probe_close(&g_auto_tcp);
+
+	if (!g_auto_keepalive) {
+		g_udp_interval = g_tcp_interval = g_interval;
+		return;
+	}
+
+	/* Start the real rules at a safe, short interval; the probes will
+	 * raise it once they have measured the real mapping lifetime. */
+	g_udp_interval = AUTO_START_INTERVAL;
+	g_tcp_interval = AUTO_START_INTERVAL;
+	time_t now = time(NULL);
+	if (g_auto_udp.enabled)
+		auto_probe_begin(&g_auto_udp, now);
+	if (g_auto_tcp.enabled)
+		auto_probe_begin(&g_auto_tcp, now);
+}
+
+static void auto_keepalive_tick(void)
+{
+	time_t now = time(NULL);
+
+	if (g_auto_udp.enabled)
+		auto_probe_tick(&g_auto_udp, now);
+	if (g_auto_tcp.enabled)
+		auto_probe_tick(&g_auto_tcp, now);
+}
+
+static const char *auto_probe_state(const struct auto_probe *p)
+{
+	if (!g_auto_keepalive || !p->enabled)
+		return "off";
+	if (p->state == 1)
+		return "measuring";
+	if (p->state == 2)
+		return "done";
+	return "idle";
 }
 
 /* ------------------------------------------------------------------ */
@@ -2144,6 +2497,8 @@ static int load_config(const char *path)
 			g_interval = atoi(tok[1]);
 			if (g_interval < 5)
 				g_interval = 5;
+		} else if (!strcmp(tok[0], "auto_keepalive") && n >= 2) {
+			g_auto_keepalive = atoi(tok[1]) ? 1 : 0;
 		} else if (!strcmp(tok[0], "nat_interval") && n >= 2) {
 			g_nat_interval = atoi(tok[1]);
 			if (g_nat_interval < 60)
@@ -2915,6 +3270,17 @@ static void write_status(void)
 	json_escape(esc, sizeof(esc), g_nat.detail);
 	sb_printf(&sb, "\"detail\": \"%s\"},\n", esc);
 
+	sb_printf(&sb, "  \"keepalive\": {\"auto\": %d, \"manual\": %d, "
+		  "\"udp\": {\"interval\": %d, \"state\": \"%s\", \"gap\": %d, "
+		  "\"last_good\": %d, \"server\": \"%s\"}, "
+		  "\"tcp\": {\"interval\": %d, \"state\": \"%s\", \"gap\": %d, "
+		  "\"last_good\": %d, \"server\": \"%s\"}},\n",
+		  g_auto_keepalive, g_interval, g_udp_interval,
+		  auto_probe_state(&g_auto_udp), g_auto_udp.gap,
+		  g_auto_udp.last_good, g_auto_udp.server,
+		  g_tcp_interval, auto_probe_state(&g_auto_tcp),
+		  g_auto_tcp.gap, g_auto_tcp.last_good, g_auto_tcp.server);
+
 	sb_add(&sb, "  \"rules\": [\n");
 	for (int i = 0; i < g_rule_count; i++) {
 		struct rule *r = &g_rules[i];
@@ -3180,6 +3546,7 @@ static void mainloop(void)
 							 "%s", err);
 						g_rules[i].state = ST_ERR;
 					}
+				auto_keepalive_init();
 			}
 		}
 		if (g_flag_nat) {
@@ -3206,7 +3573,7 @@ static void mainloop(void)
 			if (r->proto == PROTO_UDP) {
 				if (r->fd >= 0 && now >= r->next_keepalive) {
 					rule_keepalive_udp(r);
-					r->next_keepalive = now + g_interval;
+					r->next_keepalive = now + g_udp_interval;
 				}
 			} else {
 				if (r->hold_state == 0 && now >= r->hold_retry)
@@ -3214,7 +3581,7 @@ static void mainloop(void)
 				if (r->hold_state == 2 && now >= r->next_keepalive) {
 					hold_update_mapped(r);
 					if (r->hold_state == 2)
-						r->next_keepalive = now + g_interval;
+						r->next_keepalive = now + g_tcp_interval;
 				}
 			}
 
@@ -3225,6 +3592,7 @@ static void mainloop(void)
 			nat_detect();
 			next_nat = now + (time_t)g_nat_interval;
 		}
+		auto_keepalive_tick();
 		if (now >= next_status) {
 			write_status();
 			next_status = now + 2;
@@ -3444,6 +3812,7 @@ int main(int argc, char **argv)
 	}
 
 	nat_detect();
+	auto_keepalive_init();
 	mainloop();
 
 	logmsg("stunpunch stopping");

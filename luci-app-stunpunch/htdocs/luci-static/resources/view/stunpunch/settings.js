@@ -82,6 +82,10 @@ return view.extend({
 		o.default = '25';
 		o.description = _('How often the mapping is refreshed. Lower values survive shorter NAT timeouts but generate more traffic.');
 
+		o = s.option(form.Flag, 'auto_keepalive', _('Automatic Keepalive'));
+		o.default = '1';
+		o.description = _('Start with a 10-second keepalive and measure the UDP/TCP mapping lifetime separately. The interval is then raised to a safe value; the manual interval above is used as a fallback.');
+
 		o = s.option(form.Value, 'nat_interval', _('NAT Re-detection Interval (seconds)'));
 		o.datatype = 'uinteger';
 		o.default = '1800';
