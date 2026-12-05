@@ -2,7 +2,7 @@
 
 [English](#english) · 简体中文
 
-在路由器上复刻 [Lucky](https://github.com/gdy666/lucky) 的 **STUN 内网穿透**：通过 STUN 保活 NAT 映射，把「公网 IP:端口」稳定地暴露出来，并把流量转发到内网服务（NAS、监控、Web、WireGuard 等）。纯 C 实现，单二进制守护进程 + LuCI 界面，体积极小。
+在路由器上实现 **STUN 内网穿透**：通过 STUN 保活 NAT 映射，把「公网 IP:端口」稳定地暴露出来，并把流量转发到内网服务（NAS、监控、Web、WireGuard 等）。纯 C 实现，单二进制守护进程 + LuCI 界面，体积极小。
 
 > ⚠️ **原理与限制**：STUN 穿透只对 **锥形 NAT（Cone NAT）** 有效；对称型 NAT（Symmetric）下无法穿透。插件会自动检测 NAT 类型并在状态页明确提示。TCP 通道为实验性功能。
 
@@ -149,13 +149,13 @@ stunpunchd -c ... --nat-test --json                 # 机器可读
 
 ## 协议
 
-GPL-3.0-or-later。思路参考 [Lucky](https://github.com/gdy666/lucky)，本项目为独立 C 实现，未复用其代码。
+GPL-3.0-or-later。本项目为独立 C 实现，未复用其他项目的代码。
 
 ---
 
 # English
 
-**stunpunch** brings Lucky's *STUN NAT traversal* to ImmortalWrt/OpenWrt: it keeps a NAT mapping alive through STUN, learns the external `IP:Port`, and relays traffic to a LAN service. A tiny C daemon plus a LuCI UI.
+**stunpunch** brings *STUN NAT traversal* to ImmortalWrt/OpenWrt: it keeps a NAT mapping alive through STUN, learns the external `IP:Port`, and relays traffic to a LAN service. A tiny C daemon plus a LuCI UI.
 
 > Works behind **cone NAT** only; symmetric NAT is detected and reported. TCP punching is experimental.
 

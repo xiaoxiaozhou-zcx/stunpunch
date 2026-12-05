@@ -2,8 +2,7 @@
 /*
  * stunpunch - STUN based NAT traversal helper for OpenWrt / ImmortalWrt
  *
- * Implements the core functionality of "STUN 内网穿透" (STUN traversal) as
- * known from the Lucky project:
+ * Implements the core functionality of "STUN 内网穿透" (STUN traversal):
  *
  *   - NAT type detection (RFC 3489 style):
  *       no NAT / full cone (NAT1) / cone (restricted) / symmetric (NAT4) /

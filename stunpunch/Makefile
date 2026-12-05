@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# stunpunch - STUN NAT traversal daemon (Lucky-style STUN 内网穿透)
+# stunpunch - STUN NAT traversal daemon (STUN 内网穿透)
 
 include $(TOPDIR)/rules.mk
 
