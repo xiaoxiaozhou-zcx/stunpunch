@@ -1,0 +1,14 @@
+{
+	"admin/services/stunnat": {
+		"title": "STUN 穿透",
+		"order": 60,
+		"action": {
+			"type": "view",
+			"path": "stunnat"
+		},
+		"depends": {
+			"acl": [ "luci-app-stunnat" ],
+			"uci": { "stunnat": true }
+		}
+	}
+}

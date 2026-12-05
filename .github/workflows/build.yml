@@ -1,0 +1,73 @@
+name: build
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  # ImmortalWrt SDK used to build the packages. Update when a new
+  # release series is out, or override via repository variables.
+  SDK_BASE: https://downloads.immortalwrt.org/releases/25.12.2/targets/x86/64
+  SDK_FILE: immortalwrt-sdk-25.12.2-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst
+
+jobs:
+  test:
+    name: host tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: run end-to-end tests
+        run: bash tests/test_e2e.sh
+
+  build:
+    name: build packages (SDK)
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y zstd
+
+      - name: download and unpack SDK
+        run: |
+          curl -L --retry 3 -o sdk.tar.zst "$SDK_BASE/$SDK_FILE"
+          tar --zstd -xf sdk.tar.zst
+          mv immortalwrt-sdk-* sdk
+
+      - name: prepare SDK feeds
+        working-directory: sdk
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a -p luci
+          echo "src-link stunnat $GITHUB_WORKSPACE" >> feeds.conf.default
+          ./scripts/feeds update stunnat
+
+      - name: build packages
+        working-directory: sdk
+        run: |
+          make defconfig
+          make package/stunnat/compile V=s
+          make package/luci-app-stunnat/compile V=s
+
+      - name: collect artifacts
+        run: |
+          mkdir -p out
+          find sdk/bin/packages -name '*.ipk' -exec cp {} out/ \;
+          ls -l out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stunnat-packages
+          path: out/*.ipk
+
+      - name: create release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/*.ipk
+          generate_release_notes: true

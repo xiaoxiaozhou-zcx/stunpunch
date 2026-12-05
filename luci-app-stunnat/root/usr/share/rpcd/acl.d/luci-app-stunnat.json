@@ -1,0 +1,19 @@
+{
+	"luci-app-stunnat": {
+		"description": "Grant access to the stunnat STUN traversal UI",
+		"read": {
+			"uci": [ "stunnat" ],
+			"file": {
+				"/var/stunnat/status.json": [ "read" ],
+				"/var/stunnat/stunnat.log": [ "read" ]
+			}
+		},
+		"write": {
+			"uci": [ "stunnat" ],
+			"file": {
+				"/etc/init.d/stunnat": [ "exec" ],
+				"/usr/bin/stunnat": [ "exec" ]
+			}
+		}
+	}
+}
