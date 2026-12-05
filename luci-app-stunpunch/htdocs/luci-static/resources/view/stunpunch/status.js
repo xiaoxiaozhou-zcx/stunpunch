@@ -104,9 +104,8 @@ function summaryCard(title, children) {
 		'style': 'border:1px solid #d8dde3;border-radius:6px;background:#fff;padding:16px 18px;' +
 			'box-shadow:0 1px 2px rgba(0,0,0,.04)'
 	}, [
-		E('div', { 'style': 'font-size:15px;font-weight:600;margin-bottom:10px;color:#333' }, [ title ]),
-		children
-	]);
+		E('div', { 'style': 'font-size:15px;font-weight:600;margin-bottom:10px;color:#333' }, [ title ])
+	].concat(children));
 }
 
 function renderSummary(status) {
