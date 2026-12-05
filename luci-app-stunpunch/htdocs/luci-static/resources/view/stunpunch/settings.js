@@ -37,7 +37,7 @@ return view.extend({
 
 		o = s.option(form.Value, 'max_conns', _('Max TCP Connections per Rule'));
 		o.datatype = 'range(1,64)';
-		o.default = '16';
+		o.default = '8';
 
 		o = s.option(form.Flag, 'firewall_auto', _('Automatic Firewall Rules'));
 		o.default = '1';

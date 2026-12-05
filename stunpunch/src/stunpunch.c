@@ -166,11 +166,14 @@ static int g_srv_last;		/* index of the last server that answered */
 static int g_interval = 25;
 static int g_nat_interval = 1800;
 static int g_max_peers = 16;
-static int g_max_conns = 16;
+static int g_max_conns = 8;
 static char g_status_file[256] = "/var/run/stunpunch/status.json";
 static char g_log_file[256] = "/var/log/stunpunch.log";
 
-static struct rule g_rules[MAX_RULES];
+/* rules are allocated on demand: a router with one rule should not pay
+ * for MAX_RULES worth of static storage */
+static struct rule *g_rules;
+static int g_rule_cap;
 static int g_rule_count;
 static struct natinfo g_nat;
 
@@ -820,7 +823,31 @@ static void rules_teardown(void)
 		memset(r, 0, sizeof(*r));
 		r->fd = r->hold_fd = -1;
 	}
+	free(g_rules);
+	g_rules = NULL;
+	g_rule_cap = 0;
 	g_rule_count = 0;
+}
+
+/* grow the rule array by a few entries at a time, never beyond MAX_RULES */
+static struct rule *rule_alloc(void)
+{
+	if (g_rule_count >= MAX_RULES)
+		return NULL;
+	if (g_rule_count >= g_rule_cap) {
+		int cap = g_rule_cap ? g_rule_cap * 2 : 4;
+		struct rule *p;
+
+		if (cap > MAX_RULES)
+			cap = MAX_RULES;
+		p = realloc(g_rules, (size_t)cap * sizeof(*p));
+		if (!p)
+			return NULL;
+		g_rules = p;
+		g_rule_cap = cap;
+	}
+	memset(&g_rules[g_rule_count], 0, sizeof(g_rules[0]));
+	return &g_rules[g_rule_count];
 }
 
 static int rule_open(struct rule *r, char *err, size_t errlen)
@@ -885,9 +912,14 @@ static int rule_open(struct rule *r, char *err, size_t errlen)
 	set_nonblock(fd);
 	r->fd = fd;
 
-	r->peers = calloc((size_t)g_max_peers, sizeof(struct peer));
-	r->conns = calloc((size_t)g_max_conns, sizeof(struct conn));
-	if (!r->peers || !r->conns) {
+	/* only allocate what the protocol actually needs: a UDP rule has no
+	 * TCP connection table and vice versa */
+	if (r->proto == PROTO_UDP)
+		r->peers = calloc((size_t)g_max_peers, sizeof(struct peer));
+	else
+		r->conns = calloc((size_t)g_max_conns, sizeof(struct conn));
+	if ((r->proto == PROTO_UDP && !r->peers) ||
+	    (r->proto == PROTO_TCP && !r->conns)) {
 		snprintf(err, errlen, "out of memory");
 		close(fd);
 		r->fd = -1;
@@ -964,11 +996,13 @@ static int load_config(const char *path)
 			snprintf(g_status_file, sizeof(g_status_file), "%s", tok[1]);
 		} else if (!strcmp(tok[0], "log_file") && n >= 2) {
 			snprintf(g_log_file, sizeof(g_log_file), "%s", tok[1]);
-		} else if (!strcmp(tok[0], "rule") && n >= 6 &&
-			   g_rule_count < MAX_RULES) {
-			struct rule *r = &g_rules[g_rule_count];
+		} else if (!strcmp(tok[0], "rule") && n >= 6) {
+			struct rule *r = rule_alloc();
 
-			memset(r, 0, sizeof(*r));
+			if (!r) {
+				logmsg("config: too many rules, ignoring %s", tok[1]);
+				continue;
+			}
 			r->fd = r->hold_fd = -1;
 			r->forward = 1;
 			snprintf(r->name, sizeof(r->name), "%s", tok[1]);

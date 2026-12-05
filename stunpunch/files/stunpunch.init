@@ -58,7 +58,7 @@ gen_config() {
 	config_get interval global interval "25"
 	config_get nat_interval global nat_interval "1800"
 	config_get max_peers global max_peers "16"
-	config_get max_conns global max_conns "16"
+	config_get max_conns global max_conns "8"
 
 	mkdir -p "$RUNDIR"
 
