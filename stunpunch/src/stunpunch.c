@@ -56,7 +56,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define STUNPUNCH_VERSION "1.0.0"
+#define STUNPUNCH_VERSION "1.1.0"
 
 #define STUN_MAGIC          0x2112A442u
 #define STUN_BINDING_REQ    0x0001
