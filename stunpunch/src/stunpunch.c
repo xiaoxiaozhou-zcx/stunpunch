@@ -364,12 +364,13 @@ static void sb_printf(struct sbuf *s, const char *fmt, ...)
 /* logging                                                             */
 /* ------------------------------------------------------------------ */
 
-static void vlogmsg(const char *fmt, va_list ap)
+static void vlogmsg(int to_syslog, const char *fmt, va_list ap)
 {
 	char msg[512];
 
 	vsnprintf(msg, sizeof(msg), fmt, ap);
-	syslog(LOG_INFO, "%s", msg);
+	if (to_syslog)
+		syslog(LOG_INFO, "%s", msg);
 
 	if (!g_log_file[0])
 		return;
@@ -395,12 +396,24 @@ static void vlogmsg(const char *fmt, va_list ap)
 	}
 }
 
+/* Routine traffic (new peers, scanner connections, server probing) goes to
+ * the rotating file only.  logkey() additionally copies important state
+ * changes and errors to syslog, keeping logread readable. */
 static void logmsg(const char *fmt, ...)
 {
 	va_list ap;
 
 	va_start(ap, fmt);
-	vlogmsg(fmt, ap);
+	vlogmsg(0, fmt, ap);
+	va_end(ap);
+}
+
+static void logkey(const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	vlogmsg(1, fmt, ap);
 	va_end(ap);
 }
 
@@ -456,7 +469,7 @@ static void prio_save(void)
 	snprintf(tmp, sizeof(tmp), "%s.tmp", g_priority_file);
 	fp = fopen(tmp, "w");
 	if (!fp) {
-		logmsg("cannot write STUN priority %s: %s", tmp, strerror(errno));
+		logkey("cannot write STUN priority %s: %s", tmp, strerror(errno));
 		return;
 	}
 
@@ -465,12 +478,12 @@ static void prio_save(void)
 			g_prio[i].tcp_ok ? " tcp" : "");
 
 	if (fclose(fp) != 0) {
-		logmsg("cannot close STUN priority %s: %s", tmp, strerror(errno));
+		logkey("cannot close STUN priority %s: %s", tmp, strerror(errno));
 		remove(tmp);
 		return;
 	}
 	if (rename(tmp, g_priority_file) < 0) {
-		logmsg("cannot replace STUN priority %s: %s", g_priority_file,
+		logkey("cannot replace STUN priority %s: %s", g_priority_file,
 		       strerror(errno));
 		remove(tmp);
 	}
@@ -571,7 +584,7 @@ static void srv_priority_apply(void)
 	if (!ordered || !used) {
 		free(ordered);
 		free(used);
-		logmsg("cannot apply STUN priority: out of memory");
+		logkey("cannot apply STUN priority: out of memory");
 		return;
 	}
 
@@ -953,7 +966,7 @@ static void nat_detect(void)
 			 err[0] ? err : "所有 STUN 服务器均无响应");
 		close(fd);
 		g_nat = ni;
-		logmsg("NAT detect: %s (%s)", ni.type_text, ni.detail);
+		logkey("NAT detect: %s (%s)", ni.type_text, ni.detail);
 		return;
 	}
 
@@ -973,7 +986,7 @@ static void nat_detect(void)
 			 "映射地址与本机地址一致，未经过 NAT 转换");
 		close(fd);
 		g_nat = ni;
-		logmsg("NAT detect: %s, public %s:%u", ni.type_text, ni.public_ip,
+		logkey("NAT detect: %s, public %s:%u", ni.type_text, ni.public_ip,
 		       ni.public_port);
 		return;
 	}
@@ -1007,7 +1020,7 @@ static void nat_detect(void)
 				 ntohs(mapped2.sin_port));
 			close(fd);
 			g_nat = ni;
-			logmsg("NAT detect: %s", ni.type_text);
+			logkey("NAT detect: %s", ni.type_text);
 			return;
 		}
 		break;
@@ -1035,7 +1048,7 @@ static void nat_detect(void)
 
 	close(fd);
 	g_nat = ni;
-	logmsg("NAT detect: %s, public %s:%u (%s)", ni.type_text, ni.public_ip,
+	logkey("NAT detect: %s, public %s:%u (%s)", ni.type_text, ni.public_ip,
 	       ni.public_port, ni.server);
 }
 
@@ -1127,7 +1140,7 @@ static void auto_probe_finish(struct auto_probe *p, time_t now)
 	p->recheck = now + AUTO_RECHECK_SECONDS;
 	/* Apply even when the probe only established a lower bound. */
 	auto_apply_interval(p->proto, interval);
-	logmsg("auto keepalive %s: gap %ds, interval %ds (%s)",
+	logkey("auto keepalive %s: gap %ds, interval %ds (%s)",
 	       p->proto == PROTO_UDP ? "udp" : "tcp", p->last_good, interval,
 	       p->last_error[0] ? p->last_error : "mapping survived");
 }
@@ -2232,7 +2245,7 @@ static int upnp_setup(struct rule *r)
 	if (upnp_add_mapping(r, UPNP_LEASE_SECONDS, err, sizeof(err)) < 0)
 		goto fail;
 
-	logmsg("[%s] UPnP: mapped %s:%u -> %s:%u (gateway %s)", r->name,
+	logkey("[%s] UPnP: mapped %s:%u -> %s:%u (gateway %s)", r->name,
 	       u->external_ip[0] ? u->external_ip : "?",
 	       u->external_port, u->local_ip, u->internal_port,
 	       u->gateway);
@@ -2242,7 +2255,7 @@ fail:
 	u->state = 3;
 	u->retry_at = time(NULL) + UPNP_RETRY_SECONDS;
 	snprintf(u->last_error, sizeof(u->last_error), "%s", err);
-	logmsg("[%s] UPnP: %s", r->name, u->last_error);
+	logkey("[%s] UPnP: %s", r->name, u->last_error);
 	return -1;
 }
 
@@ -2486,7 +2499,7 @@ static int load_config(const char *path)
 		if ((!strcmp(tok[0], "stun_server") ||
 		     !strcmp(tok[0], "stun_server2")) && n >= 2) {
 			if (srv_grow() < 0) {
-				logmsg("config: out of memory for STUN server %s",
+				logkey("config: out of memory for STUN server %s",
 				       tok[1]);
 			} else {
 				struct stun_srv *s = &g_servers[g_nservers];
@@ -2528,7 +2541,7 @@ static int load_config(const char *path)
 			struct rule *r = rule_alloc();
 
 			if (!r) {
-				logmsg("config: too many rules, ignoring %s", tok[1]);
+				logkey("config: too many rules, ignoring %s", tok[1]);
 				continue;
 			}
 			r->fd = r->hold_fd = -1;
@@ -2551,7 +2564,7 @@ static int load_config(const char *path)
 			if (r->listen_port && r->target_port)
 				g_rule_count++;
 			else
-				logmsg("config: skipping invalid rule %s", r->name);
+				logkey("config: skipping invalid rule %s", r->name);
 		}
 	}
 	fclose(fp);
@@ -2997,7 +3010,7 @@ static void hold_connect(struct rule *r)
 		}
 #endif
 		if (bind(fd, (struct sockaddr *)&bindaddr, sizeof(bindaddr)) < 0) {
-			logmsg("[%s] hold bind %s:%u failed: %s", r->name,
+			logkey("[%s] hold bind %s:%u failed: %s", r->name,
 			       r->bind_ip[0] ? r->bind_ip : "0.0.0.0",
 			       r->listen_port, strerror(errno));
 			close(fd);
@@ -3064,7 +3077,7 @@ static void hold_update_mapped(struct rule *r)
 		prio_add(g_servers[r->hold_srv].host, g_servers[r->hold_srv].port, 1);
 	if (strcmp(r->mapped_ip, ip) || r->mapped_port != ntohs(mapped.sin_port)) {
 		if (r->mapped_port != 0)
-			logmsg("[%s] mapped address changed to %s:%u", r->name, ip,
+			logkey("[%s] mapped address changed to %s:%u", r->name, ip,
 			       ntohs(mapped.sin_port));
 		snprintf(r->mapped_ip, sizeof(r->mapped_ip), "%s", ip);
 		r->mapped_port = ntohs(mapped.sin_port);
@@ -3094,7 +3107,7 @@ static void rule_keepalive_udp(struct rule *r)
 	addr_str(&mapped, ip, sizeof(ip));
 	if (strcmp(r->mapped_ip, ip) || r->mapped_port != ntohs(mapped.sin_port)) {
 		if (r->mapped_port != 0)
-			logmsg("[%s] mapped address changed to %s:%u", r->name, ip,
+			logkey("[%s] mapped address changed to %s:%u", r->name, ip,
 			       ntohs(mapped.sin_port));
 		snprintf(r->mapped_ip, sizeof(r->mapped_ip), "%s", ip);
 		r->mapped_port = ntohs(mapped.sin_port);
@@ -3537,13 +3550,13 @@ static void mainloop(void)
 	while (!g_flag_exit) {
 		if (g_flag_reload) {
 			g_flag_reload = 0;
-			logmsg("reloading configuration");
+			logkey("reloading configuration");
 			if (load_config(g_conf_path) == 0) {
 				char err[128];
 				srv_priority_apply();
 				for (int i = 0; i < g_rule_count; i++)
 					if (rule_open(&g_rules[i], err, sizeof(err)) < 0) {
-						logmsg("[%s] %s", g_rules[i].name, err);
+						logkey("[%s] %s", g_rules[i].name, err);
 						snprintf(g_rules[i].last_error,
 							 sizeof(g_rules[i].last_error),
 							 "%s", err);
@@ -3615,7 +3628,7 @@ static void mainloop(void)
 			slot_cap = need;
 			slots = calloc((size_t)slot_cap, sizeof(struct slot));
 			if (!slots) {
-				logmsg("out of memory");
+				logkey("out of memory");
 				break;
 			}
 		}
@@ -3794,7 +3807,7 @@ int main(int argc, char **argv)
 		return strcmp(g_nat.type, "blocked") == 0 ? 1 : 0;
 	}
 
-	logmsg("stunpunch %s starting: %d rule(s), keepalive %ds, STUN server %s:%u",
+	logkey("stunpunch %s starting: %d rule(s), keepalive %ds, STUN server %s:%u",
 	       STUNPUNCH_VERSION, g_rule_count, g_interval,
 	       g_servers[0].host, g_servers[0].port);
 
@@ -3802,11 +3815,11 @@ int main(int argc, char **argv)
 	for (int i = 0; i < g_rule_count; i++) {
 		struct rule *r = &g_rules[i];
 		if (rule_open(r, err, sizeof(err)) < 0) {
-			logmsg("[%s] %s", r->name, err);
+			logkey("[%s] %s", r->name, err);
 			snprintf(r->last_error, sizeof(r->last_error), "%s", err);
 			r->state = ST_ERR;
 		} else {
-			logmsg("[%s] %s rule on %s:%u -> %s:%u%s",
+			logkey("[%s] %s rule on %s:%u -> %s:%u%s",
 			       r->name, r->proto == PROTO_TCP ? "tcp" : "udp",
 			       r->bind_ip[0] ? r->bind_ip : "0.0.0.0",
 			       r->listen_port, r->target_host, r->target_port,
@@ -3818,7 +3831,7 @@ int main(int argc, char **argv)
 	auto_keepalive_init();
 	mainloop();
 
-	logmsg("stunpunch stopping");
+	logkey("stunpunch stopping");
 	rules_teardown();
 	closelog();
 	return 0;

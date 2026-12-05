@@ -20,7 +20,7 @@
 - 📊 LuCI 三页：状态（运行/内存/连接/流量 + 网络地址 + UPnP 映射/日志/一键检测）、穿透规则、全局设置
 - 🌐 中英双语
 - 🧩 多拨/多线路：可按规则绑定源 IP 或网卡
-- 🩺 掉线重试、日志轮转、procd 守护
+- 🩺 掉线重试、日志轮转、procd 守护；系统日志只保留启动/停止、错误和映射变化，连接明细只写 `log_file`
 
 ## 目录结构
 
@@ -108,7 +108,9 @@ rule nas-tcp tcp 26800 192.168.5.30 5666 1 - lan4 1 26800
 
 `priority_file` 保存最近成功应答的 STUN 服务器顺序：下次启动/重载时这些服务器排在前面，失败过的服务器不会从配置里删除。成功完成 STUN over TCP 的服务器会在行尾多一个 `tcp` 标记，设置页据此单独列出本机验证过的 TCP STUN 服务器（不做实时探测）。TCP 保活只有在响应里拿到映射端口才算成功；拿不到端口会立即按顺序换下一台，整圈都失败后才等待 30 秒再重试。
 
-`auto_keepalive 1` 时，守护进程用专用 UDP/TCP 探测 socket 分别测量映射空闲存活时间：启动先让正式规则用 10 秒保活，探测按 10→20→40→80→160→300 秒递增，找到失效点后用最后存活时间的 1/3 作为正式间隔，并限制在 10–120 秒。探测 socket 不承载正式流量，不会中断穿透；每 6 小时重新测一次。`interval` 保留为手动兜底值。
+`log_file` 保存全部日志，超过 512 KiB 轮转为 `.old`；系统日志（`logread`）只写启动/停止、错误、NAT 类型、映射变化和自动保活结果，连接明细与 STUN 服务器探测只留在 `log_file`。
+
+`auto_keepalive 1` 时，守护进程用专用 UDP/TCP 探测 socket 分别测量映射空闲存活时间：启动先让正式规则用 10 秒保活，探测按 10→20→40→80→160→300 秒递增，找到失效点后用最后存活时间的 1/3 作为正式间隔，并限制在 10–120 秒。探测 socket 不承载正式流量，不会中断穿透；每 6 小时重新测一次。关闭自动保活时才使用手动 `interval`。
 
 `rule` 一行：`rule <名称> <udp|tcp> <监听端口> <目标地址> <目标端口> <是否转发> <绑定源IP|-> <绑定网卡|-> <UPnP 1|0> <外部端口|->`
 
@@ -175,7 +177,7 @@ GPL-3.0-or-later。本项目为独立 C 实现，未复用其他项目的代码�
 - Automatic firewall rules through UCI, executed by **fw4 (nftables)**, surviving `fw4 reload` and removed on stop
 - LuCI: status dashboard (runtime, memory, connections, traffic, addresses, UPnP state), rules, settings
 - Per-rule source IP / interface binding for multi-WAN setups
-- procd supervision, log rotation, retry on failure
+- procd supervision, log rotation, retry on failure; syslog keeps only startup/shutdown, errors and mapping changes, while per-connection details stay in `log_file`
 
 ## Build & test
 
