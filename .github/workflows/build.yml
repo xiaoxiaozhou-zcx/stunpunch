@@ -39,7 +39,7 @@ jobs:
         run: |
           set -e
           BASE="${SDK_BASE}/${{ matrix.target }}/${{ matrix.subtarget }}"
-          SDK=$(curl -fsSL "$BASE/" | grep -oE 'openwrt-sdk-[^"]+x86_64\.tar\.zst' | head -1)
+          SDK=$(curl -fsSL "$BASE/" | grep -oE '(immortalwrt|openwrt)-sdk-[^"]+x86_64\.tar\.zst' | head -1)
           if [ -z "$SDK" ]; then
             echo "No SDK found at $BASE"; curl -fsSL "$BASE/" | head -50; exit 1
           fi

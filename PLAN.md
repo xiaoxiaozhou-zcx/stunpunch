@@ -84,7 +84,7 @@ luci-app-stunpunch/
 
 ## 📌 实时进度（持续更新）
 
-> 更新时间：2026-12-05 12:00
+> 更新时间：2026-12-05 12:05
 
 | 里程碑 | 状态 | 备注 |
 |---|---|---|
@@ -92,7 +92,7 @@ luci-app-stunpunch/
 | M1 项目骨架 | ✅ 完成 | Makefile/UCI/procd/menu/acl 全部就绪 |
 | M2 STUN 核心 | ✅ 完成 | Binding/映射发现/NAT检测；UDP实测通过、TCP mock验证通过 |
 | M3 穿透引擎 | ✅ 完成 | UDP保活打洞+内置转发+fw4放行+通道检测（TCP实验性同架构实现） |
-| M4 LuCI 界面 | ✅ 完成 | 状态页/穿透规则(仿lucky)/设置 + zh_Hans 翻译 |
+| M4 LuCI 界面 | ✅ 完成 | 状态页/穿透规则(仿lucky)/设置 + zh_Hans 翻译，JS 语法检查通过 |
 | M5 CI 自动编译 | 🔄 框架完成 | .github/workflows/build.yml（aarch64/armv7/x86_64 SDK）待首次运行验证 |
 | M6 真机测试 | ⏳ 待进行 | 需 ImmortalWrt 25.12 真机/虚拟机 |
 | M7 开源发布 | 🔄 进行中 | 仓库已建，代码已推送，README 待完善 |
@@ -102,7 +102,7 @@ luci-app-stunpunch/
 - [x] NAT 类型检测：正确识别对称型 NAT ✅
 - [x] TCP STUN Binding（RFC 4571 帧格式）：本地 mock 服务器闭环验证 ✅
 - [x] C 代码编译：gcc -Wall 通过 ✅
-- [ ] 守护进程端到端（保活+状态JSON）
+- [x] 守护进程端到端（保活+映射发现+状态JSON）：external=47.95.9.165:16905, online=true ✅
 - [ ] LuCI 页面渲染
 - [ ] apk 打包安装
 - [ ] 真机打洞穿透
