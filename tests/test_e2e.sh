@@ -286,6 +286,67 @@ wait "$TPID" 2>/dev/null
 
 # ------------------------------------------------------------------
 say ""
+say "== TCP STUN fallback: no mapped port means try the next server =="
+cat >"$WORK/tcp-blackhole.py" <<'PYEOF'
+import socket
+import time
+
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(('127.0.0.1', 34789))
+s.listen(8)
+while True:
+    c, _ = s.accept()
+    try:
+        c.recv(2048)
+        time.sleep(30)
+    except Exception:
+        pass
+    finally:
+        c.close()
+PYEOF
+start "$WORK/tcp-blackhole.log" python3 "$WORK/tcp-blackhole.py"
+start "$WORK/mock11.log" python3 "$HERE/mock_stun.py" --port 34789 --fake-port 41004 --no-change
+start "$WORK/mock10.log" python3 "$HERE/mock_stun.py" --port 34790 --tcp --fake-port 41003
+sleep 0.5
+
+cat >"$WORK/tcp-fallback.conf" <<EOF
+stun_server 127.0.0.1 34789
+stun_server 127.0.0.1 34790
+interval 5
+nat_interval 3600
+status_file $WORK/status-tcp-fallback.json
+priority_file $WORK/tcp-fallback-priority
+log_file $WORK/tcp-fallback.log
+rule tcpfallback tcp 20002 127.0.0.1 29998
+EOF
+
+"$BIN" -c "$WORK/tcp-fallback.conf" >"$WORK/daemon-tcp-fallback.log" 2>&1 &
+FPID=$!
+PIDS+=($FPID)
+
+python3 - "$WORK/status-tcp-fallback.json" <<'PYEOF'
+import json, sys, time
+deadline = time.time() + 10
+last = None
+while time.time() < deadline:
+    try:
+        st = json.load(open(sys.argv[1]))
+        last = st['rules'][0]
+        if last.get('mapped_port') == 41003:
+            sys.exit(0)
+    except Exception:
+        pass
+    time.sleep(0.2)
+print('last rule: %r' % (last,))
+sys.exit(1)
+PYEOF
+check $? "a TCP server without a mapped port falls through to the next server within 10s"
+
+kill "$FPID" 2>/dev/null
+wait "$FPID" 2>/dev/null
+# ------------------------------------------------------------------
+say ""
 say "=============================="
 say "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]

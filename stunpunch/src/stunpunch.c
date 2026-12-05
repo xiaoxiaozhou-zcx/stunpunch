@@ -779,6 +779,14 @@ static int stun_query_udp(int fd, const struct sockaddr_in *srv, int change_flag
 			int rc = stun_parse_resp(buf, (size_t)n, txid, &mapped_tmp,
 						 &err_code, emsg, sizeof(emsg));
 			if (rc == 0) {
+				/* A response without a usable port is not a success:
+				 * keep walking the server list instead. */
+				if (ntohs(mapped_tmp.sin_port) == 0) {
+					if (err)
+						snprintf(err, errlen,
+							 "STUN response has no mapped port");
+					return -1;
+				}
 				if (mapped)
 					*mapped = mapped_tmp;
 				if (resp_from)
@@ -866,6 +874,11 @@ static int stun_query_tcp(int fd, int timeout_ms, struct sockaddr_in *mapped,
 		if (err)
 			snprintf(err, errlen, "tcp STUN error %d %s", err_code, emsg);
 		return -2;
+	}
+	if (ntohs(mapped_tmp.sin_port) == 0) {
+		if (err)
+			snprintf(err, errlen, "tcp STUN response has no mapped port");
+		return -1;
 	}
 	if (mapped)
 		*mapped = mapped_tmp;
@@ -2671,7 +2684,11 @@ static void hold_update_mapped(struct rule *r)
 		snprintf(r->last_error, sizeof(r->last_error), "%s", err);
 		hold_next_server(r);
 		hold_close(r);
-		r->hold_retry = time(NULL) + 10;
+		/* No mapped port: try the next server immediately.  After a full
+		 * cycle wrap back to the first entry, back off before retrying. */
+		r->hold_retry = time(NULL);
+		if (r->hold_srv == 0)
+			r->hold_retry = time(NULL) + 30;
 		if (strcmp(g_nat.type, "none") == 0) {
 			/* Public address: the local port is already reachable,
 			 * no TCP mapping needs to be learned. */
