@@ -238,6 +238,7 @@ stun_server 127.0.0.1 34788
 interval 5
 nat_interval 3600
 status_file $WORK/status-tcp.json
+priority_file $WORK/tcp-priority
 log_file $WORK/tcp.log
 rule tcpdemo tcp 20001 127.0.0.1 29998
 EOF
@@ -276,6 +277,9 @@ print(json.dumps(r, indent=2))
 sys.exit(0 if ok else 1)
 EOF
 check $? "TCP rule keeps the mapping alive and counts relayed bytes"
+
+grep -q "127.0.0.1 34788 tcp" "$WORK/tcp-priority"
+check $? "TCP success is recorded with the tcp flag"
 
 kill "$TPID" 2>/dev/null
 wait "$TPID" 2>/dev/null

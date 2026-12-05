@@ -343,3 +343,12 @@ msgstr "向上游 IGD 申请的外部端口，留空则使用通道端口。"
 
 msgid "%d days ago"
 msgstr "%d 天前"
+
+msgid "TCP STUN Servers Verified on This Device"
+msgstr "本机验证过的 TCP STUN 服务器"
+
+msgid "No records yet. A server is listed here after a TCP rule successfully learns its mapping over STUN/TCP."
+msgstr "暂无记录。TCP 规则成功通过 STUN/TCP 学到映射后，服务器会自动出现在这里。"
+
+msgid "Recorded on this device, not detected live."
+msgstr "来自本机实际使用记录，不是实时探测。"

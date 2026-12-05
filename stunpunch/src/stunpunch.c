@@ -194,6 +194,7 @@ static int g_srv_last;		/* index of the last server that answered */
 struct stun_prio {
 	char host[256];
 	uint16_t port;
+	int tcp_ok;		/* answered a STUN Binding request over TCP */
 };
 static struct stun_prio *g_prio;
 static int g_nprio, g_prio_cap;
@@ -457,7 +458,8 @@ static void prio_save(void)
 	}
 
 	for (int i = 0; i < g_nprio; i++)
-		fprintf(fp, "%s %u\n", g_prio[i].host, g_prio[i].port);
+		fprintf(fp, "%s %u%s\n", g_prio[i].host, g_prio[i].port,
+			g_prio[i].tcp_ok ? " tcp" : "");
 
 	if (fclose(fp) != 0) {
 		logmsg("cannot close STUN priority %s: %s", tmp, strerror(errno));
@@ -471,7 +473,7 @@ static void prio_save(void)
 	}
 }
 
-static void prio_add(const char *host, uint16_t port)
+static void prio_add(const char *host, uint16_t port, int tcp_ok)
 {
 	int i;
 
@@ -479,31 +481,37 @@ static void prio_add(const char *host, uint16_t port)
 		return;
 
 	i = prio_find(host, port);
-	if (i == 0)
-		return;
+	int is_new = (i < 0);
 
-	if (i < 0) {
+	if (i == 0) {
+		if (tcp_ok && !g_prio[0].tcp_ok) {
+			g_prio[0].tcp_ok = 1;
+			prio_save();
+		}
+		return;
+	}
+
+	if (is_new) {
 		if (g_nprio >= STUN_PRIO_MAX) {
 			/* Keep the list bounded; the oldest entry falls off. */
 			g_nprio = STUN_PRIO_MAX - 1;
 		} else if (prio_grow() < 0) {
 			return;
 		}
-		i = g_nprio;
-		g_nprio++;
-	} else {
-		struct stun_prio tmp = g_prio[i];
-
-		memmove(&g_prio[1], &g_prio[0], (size_t)i * sizeof(*g_prio));
-		g_prio[0] = tmp;
-		logmsg("STUN server %s:%u promoted to first", host, port);
-		prio_save();
-		return;
+		i = g_nprio++;
 	}
 
+	struct stun_prio tmp = { 0 };
+
+	if (!is_new)
+		tmp = g_prio[i];
+	snprintf(tmp.host, sizeof(tmp.host), "%s", host);
+	tmp.port = port;
+	if (tcp_ok)
+		tmp.tcp_ok = 1;
+
 	memmove(&g_prio[1], &g_prio[0], (size_t)i * sizeof(*g_prio));
-	snprintf(g_prio[0].host, sizeof(g_prio[0].host), "%s", host);
-	g_prio[0].port = port;
+	g_prio[0] = tmp;
 	logmsg("STUN server %s:%u promoted to first", host, port);
 	prio_save();
 }
@@ -524,6 +532,7 @@ static void prio_load(void)
 		char *save = NULL;
 		char *host = strtok_r(line, " \t\r\n", &save);
 		char *port = strtok_r(NULL, " \t\r\n", &save);
+		char *flag = strtok_r(NULL, " \t\r\n", &save);
 		int p;
 
 		if (!host || host[0] == '#' || !port)
@@ -538,6 +547,7 @@ static void prio_load(void)
 		snprintf(g_prio[g_nprio].host, sizeof(g_prio[g_nprio].host),
 			 "%s", host);
 		g_prio[g_nprio].port = (uint16_t)p;
+		g_prio[g_nprio].tcp_ok = flag && strcmp(flag, "tcp") == 0;
 		g_nprio++;
 	}
 	fclose(fp);
@@ -914,7 +924,7 @@ static void nat_detect(void)
 		}
 		if (stun_query_udp(fd, &srv, 0, 1500, &mapped1, &from1,
 				   NULL, NULL, rerr, sizeof(rerr)) == 0) {
-			prio_add(g_servers[i].host, g_servers[i].port);
+			prio_add(g_servers[i].host, g_servers[i].port, 0);
 			idx = i;
 			break;
 		}
@@ -2535,7 +2545,7 @@ static int stun_learn_mapping(int fd, struct sockaddr_in *mapped,
 		}
 		if (stun_query_udp(fd, &srv, 0, KEEPALIVE_MS, mapped, NULL,
 				   stray, arg, rerr, sizeof(rerr)) == 0) {
-			prio_add(g_servers[i].host, g_servers[i].port);
+			prio_add(g_servers[i].host, g_servers[i].port, 0);
 			g_srv_last = i;
 			return 0;
 		}
@@ -2676,7 +2686,7 @@ static void hold_update_mapped(struct rule *r)
 	char ip[INET_ADDRSTRLEN];
 	addr_str(&mapped, ip, sizeof(ip));
 	if (r->hold_srv >= 0 && r->hold_srv < g_nservers)
-		prio_add(g_servers[r->hold_srv].host, g_servers[r->hold_srv].port);
+		prio_add(g_servers[r->hold_srv].host, g_servers[r->hold_srv].port, 1);
 	if (strcmp(r->mapped_ip, ip) || r->mapped_port != ntohs(mapped.sin_port)) {
 		if (r->mapped_port != 0)
 			logmsg("[%s] mapped address changed to %s:%u", r->name, ip,

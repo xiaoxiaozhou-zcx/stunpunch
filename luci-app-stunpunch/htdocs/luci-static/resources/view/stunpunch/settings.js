@@ -1,6 +1,58 @@
 'use strict';
 'require view';
 'require form';
+'require fs';
+
+function renderTcpServers() {
+	var box = E('div', { 'id': 'stunpunch-tcp-servers' }, [
+		E('span', { 'class': 'cbi-input-text' }, _('Loading...'))
+	]);
+
+	function show(text) {
+		while (box.firstChild)
+			box.removeChild(box.firstChild);
+		box.appendChild(E('div', { 'class': 'cbi-value-description' }, text));
+	}
+
+	fs.read_direct('/etc/stunpunch/priority', 'text').then(function(data) {
+		var seen = [];
+
+		(data || '').split('\n').forEach(function(line) {
+			var p = line.trim().split(/\s+/);
+
+			if (p.length >= 3 && p[2] === 'tcp' && p[0] && p[1]) {
+				var server = '%s:%s'.format(p[0], p[1]);
+
+				if (seen.indexOf(server) < 0)
+					seen.push(server);
+			}
+		});
+
+		while (box.firstChild)
+			box.removeChild(box.firstChild);
+
+		if (!seen.length) {
+			box.appendChild(E('div', { 'class': 'cbi-value-description' }, [
+				_('No records yet. A server is listed here after a TCP rule successfully learns its mapping over STUN/TCP.')
+			]));
+			return;
+		}
+
+		box.appendChild(E('div', { 'class': 'cbi-value-description' }, [
+			_('Recorded on this device, not detected live.')
+		]));
+
+		seen.forEach(function(server) {
+			box.appendChild(E('div', {
+				'style': 'font-family:monospace;margin:3px 0'
+			}, [ server ]));
+		});
+	}).catch(function() {
+		show(_('No records yet. A server is listed here after a TCP rule successfully learns its mapping over STUN/TCP.'));
+	});
+
+	return box;
+}
 
 return view.extend({
 	render: function() {
@@ -21,6 +73,9 @@ return view.extend({
 		o.rows = 6;
 		o.placeholder = 'stun.miwifi.com:3478\nstun.cloudflare.com:3478';
 		o.description = _('Paste one or more servers, one per line or separated by spaces/commas. Format host:port. They are tried in order; at least two are needed to tell symmetric NAT apart.');
+
+		o = s.option(form.DummyValue, '_tcp_servers', _('TCP STUN Servers Verified on This Device'));
+		o.renderWidget = renderTcpServers;
 
 		o = s.option(form.Value, 'interval', _('Keepalive Interval (seconds)'));
 		o.datatype = 'range(5,300)';

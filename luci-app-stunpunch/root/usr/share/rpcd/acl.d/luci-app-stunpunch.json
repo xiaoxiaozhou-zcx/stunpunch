@@ -5,7 +5,8 @@
 			"uci": [ "stunpunch" ],
 			"file": {
 				"/var/run/stunpunch/status.json": [ "read" ],
-				"/var/log/stunpunch.log": [ "read" ]
+				"/var/log/stunpunch.log": [ "read" ],
+				"/etc/stunpunch/priority": [ "read" ]
 			}
 		},
 		"write": {
