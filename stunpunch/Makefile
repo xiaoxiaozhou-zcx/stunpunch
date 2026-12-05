@@ -17,7 +17,7 @@ define Package/stunpunch
   SECTION:=net
   CATEGORY:=Network
   TITLE:=STUN NAT traversal daemon (hole punching)
-  URL:=https://github.com/stunpunch/stunpunch
+  URL:=https://github.com/xiaoxiaozhou-zcx/stunpunch
 endef
 
 define Package/stunpunch/description
