@@ -45,24 +45,25 @@ apk update
 apk add --allow-untrusted ./stunpunch-*.apk ./luci-app-stunpunch-*.apk
 ```
 
-### 从源码编译（ImmortalWrt / OpenWrt SDK）
+### 从源码编译（ImmortalWrt 25.12 / apk）
 
 ```sh
-# 1. 准备 SDK 并添加 feeds
-echo "src-git packages https://github.com/immortalwrt/packages" >> feeds.conf.default
-echo "src-git luci https://github.com/immortalwrt/luci" >> feeds.conf.default
-./scripts/feeds update -a && ./scripts/feeds install -a
+# 1. 下载 25.12-SNAPSHOT SDK（aarch64 = armsr/armv8）
+wget https://downloads.immortalwrt.org/releases/25.12-SNAPSHOT/targets/armsr/armv8/immortalwrt-sdk-*.tar.zst
+tar --zstd -xf immortalwrt-sdk-*.tar.zst && cd immortalwrt-sdk-*
 
-# 2. 把本仓库挂载为 feed（或直接拷贝到 package/）
+# 2a. 只编译守护进程（无需 feeds）
+cp -r /path/to/stunpunch/stunpunch package/stunpunch
+make defconfig && make package/stunpunch/compile V=s
+
+# 2b. 编译 LuCI 界面（需要 luci feed）
 echo "src-link stunpunch /path/to/stunpunch" >> feeds.conf.default
-./scripts/feeds update stunpunch && ./scripts/feeds install stunpunch luci-app-stunpunch
-
-# 3. 编译
-make defconfig
-make package/stunpunch/compile package/luci-app-stunpunch/compile V=s
+./scripts/feeds update -a && ./scripts/feeds install -a
+./scripts/feeds install stunpunch luci-app-stunpunch
+make defconfig && make package/luci-app-stunpunch/compile V=s
 ```
 
-产物在 `bin/packages/<arch>/stunpunch/`。
+产物在 `bin/packages/<arch>/stunpunch/`（`.apk`，25.12 起使用 apk 包管理）。
 
 ## 使用
 
