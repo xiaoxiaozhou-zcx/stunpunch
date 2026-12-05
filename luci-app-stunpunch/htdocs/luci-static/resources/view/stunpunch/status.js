@@ -231,7 +231,7 @@ return view.extend({
 							: '',
 						upnp.external_port
 							? E('span', { 'style': 'font-size:12px;color:#555' }, [
-								String(upnp.external_port)
+								'%s:%d'.format(upnp.external_ip || '?', upnp.external_port)
 							])
 							: ''
 					]);
@@ -244,7 +244,7 @@ return view.extend({
 					E('td', { 'class': 'td' }, [ '%s:%d'.format(r.target_host, r.target_port) ]),
 					E('td', { 'class': 'td' }, [
 						r.mapped_port
-							? E('strong', {}, [ String(r.mapped_port) ])
+							? E('strong', {}, [ '%s:%d'.format(r.mapped_ip || '?', r.mapped_port) ])
 							: E('span', { 'style': 'color:#999' }, [ '-' ])
 					]),
 					E('td', { 'class': 'td' }, [
@@ -290,11 +290,18 @@ return view.extend({
 			}, _('View Log'))
 		]);
 
+		var publicAddr = nat.public_ip
+			? '%s:%d'.format(nat.public_ip, nat.public_port)
+			: '-';
+
 		return E('div', {}, [
 			renderSummary(status),
 			E('p', {}, [
 				E('span', { 'style': 'margin-right:16px' }, [
 					_('NAT type:'), ' ', natBadge(nat)
+				]),
+				E('span', { 'style': 'margin-right:16px' }, [
+					_('Public address:'), ' ', E('strong', {}, [ publicAddr ])
 				]),
 				E('span', { 'style': 'margin-right:16px' }, [
 					_('Detected:'), ' ', fmtAgo(nat.tested_at)
@@ -349,6 +356,7 @@ return view.extend({
 				var nat = JSON.parse(output);
 				body = E('div', {}, [
 					E('p', {}, [ _('NAT type:'), ' ', E('strong', {}, [ nat.type_text || nat.type ]) ]),
+					E('p', {}, [ _('Public address: %s').format('%s:%d'.format(nat.public_ip, nat.public_port)) ]),
 					E('p', {}, [ _('STUN server: %s').format(nat.server) ]),
 					E('p', {}, [ nat.detail || '' ])
 				]);
