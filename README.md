@@ -8,7 +8,7 @@
 
 ## 功能
 
-- 🔍 STUN Binding 获取公网映射 `IP:Port`，多服务器自动故障转移
+- 🔍 STUN Binding 获取公网映射 `IP:Port`，多服务器自动故障转移，并记住上次成功的服务器优先使用
 - 🧭 NAT 类型检测：全锥形 / 受限锥形 / 对称型 / 无 NAT / 阻断
 - 🕳️ UDP 穿透通道：保活 + 内置转发（可按外部对端并发）
 - 🕳️ TCP 穿透通道（实验性）：`SO_REUSEPORT` 同端口监听 + 保活连接
@@ -96,10 +96,13 @@ nat_interval 1800
 max_peers 16
 max_conns 8
 status_file /var/run/stunpunch/status.json
+priority_file /etc/stunpunch/priority
 log_file /var/log/stunpunch.log
 rule nas udp 20000 192.168.1.100 5000 1 - - 0 -
 rule nas-tcp tcp 26800 192.168.5.30 5666 1 - lan4 1 26800
 ```
+
+`priority_file` 保存最近成功应答的 STUN 服务器顺序：下次启动/重载时这些服务器排在前面，失败过的服务器不会从配置里删除。
 
 `rule` 一行：`rule <名称> <udp|tcp> <监听端口> <目标地址> <目标端口> <是否转发> <绑定源IP|-> <绑定网卡|-> <UPnP 1|0> <外部端口|->`
 

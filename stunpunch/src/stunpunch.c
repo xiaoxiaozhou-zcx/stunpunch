@@ -191,6 +191,15 @@ static struct stun_srv *g_servers;
 static int g_nservers, g_srv_cap;
 static int g_srv_last;		/* index of the last server that answered */
 
+#define STUN_PRIO_MAX 64
+struct stun_prio {
+	char host[256];
+	uint16_t port;
+};
+static struct stun_prio *g_prio;
+static int g_nprio, g_prio_cap;
+static char g_priority_file[256];
+
 static int g_interval = 25;
 static int g_nat_interval = 1800;
 static int g_max_peers = 16;
@@ -390,6 +399,191 @@ static void logmsg(const char *fmt, ...)
 	va_start(ap, fmt);
 	vlogmsg(fmt, ap);
 	va_end(ap);
+}
+
+/* ------------------------------------------------------------------ */
+/* STUN server priority                                                */
+/*                                                                     */
+/* Remember which servers have answered at least once and put the most  */
+/* recent one first.  Failed servers stay in the list; they just move   */
+/* behind the ones that are known to work.  The order survives a        */
+/* reload/restart through g_priority_file.                              */
+/* ------------------------------------------------------------------ */
+
+static int prio_same(const struct stun_prio *p, const char *host, uint16_t port)
+{
+	return p->port == port && strcmp(p->host, host) == 0;
+}
+
+static int prio_find(const char *host, uint16_t port)
+{
+	for (int i = 0; i < g_nprio; i++)
+		if (prio_same(&g_prio[i], host, port))
+			return i;
+	return -1;
+}
+
+static int prio_grow(void)
+{
+	if (g_nprio < g_prio_cap)
+		return 0;
+
+	int cap = g_prio_cap ? g_prio_cap * 2 : 8;
+	if (cap > STUN_PRIO_MAX)
+		cap = STUN_PRIO_MAX;
+	if (cap <= g_prio_cap)
+		return -1;
+
+	struct stun_prio *p = realloc(g_prio, (size_t)cap * sizeof(*p));
+	if (!p)
+		return -1;
+	g_prio = p;
+	g_prio_cap = cap;
+	return 0;
+}
+
+static void prio_save(void)
+{
+	char tmp[300];
+	FILE *fp;
+
+	if (!g_priority_file[0])
+		return;
+
+	snprintf(tmp, sizeof(tmp), "%s.tmp", g_priority_file);
+	fp = fopen(tmp, "w");
+	if (!fp) {
+		logmsg("cannot write STUN priority %s: %s", tmp, strerror(errno));
+		return;
+	}
+
+	for (int i = 0; i < g_nprio; i++)
+		fprintf(fp, "%s %u\n", g_prio[i].host, g_prio[i].port);
+
+	if (fclose(fp) != 0) {
+		logmsg("cannot close STUN priority %s: %s", tmp, strerror(errno));
+		remove(tmp);
+		return;
+	}
+	if (rename(tmp, g_priority_file) < 0) {
+		logmsg("cannot replace STUN priority %s: %s", g_priority_file,
+		       strerror(errno));
+		remove(tmp);
+	}
+}
+
+static void prio_add(const char *host, uint16_t port)
+{
+	int i;
+
+	if (!host || !host[0] || !port)
+		return;
+
+	i = prio_find(host, port);
+	if (i == 0)
+		return;
+
+	if (i < 0) {
+		if (g_nprio >= STUN_PRIO_MAX) {
+			/* Keep the list bounded; the oldest entry falls off. */
+			g_nprio = STUN_PRIO_MAX - 1;
+		} else if (prio_grow() < 0) {
+			return;
+		}
+		i = g_nprio;
+		g_nprio++;
+	} else {
+		struct stun_prio tmp = g_prio[i];
+
+		memmove(&g_prio[1], &g_prio[0], (size_t)i * sizeof(*g_prio));
+		g_prio[0] = tmp;
+		logmsg("STUN server %s:%u promoted to first", host, port);
+		prio_save();
+		return;
+	}
+
+	memmove(&g_prio[1], &g_prio[0], (size_t)i * sizeof(*g_prio));
+	snprintf(g_prio[0].host, sizeof(g_prio[0].host), "%s", host);
+	g_prio[0].port = port;
+	logmsg("STUN server %s:%u promoted to first", host, port);
+	prio_save();
+}
+
+static void prio_load(void)
+{
+	char line[300];
+	FILE *fp;
+
+	if (!g_priority_file[0])
+		return;
+
+	fp = fopen(g_priority_file, "r");
+	if (!fp)
+		return;
+
+	while (fgets(line, sizeof(line), fp)) {
+		char *save = NULL;
+		char *host = strtok_r(line, " \t\r\n", &save);
+		char *port = strtok_r(NULL, " \t\r\n", &save);
+		int p;
+
+		if (!host || host[0] == '#' || !port)
+			continue;
+		p = atoi(port);
+		if (p <= 0 || p > 65535)
+			continue;
+		if (prio_find(host, (uint16_t)p) >= 0)
+			continue;
+		if (g_nprio >= STUN_PRIO_MAX || prio_grow() < 0)
+			break;
+		snprintf(g_prio[g_nprio].host, sizeof(g_prio[g_nprio].host),
+			 "%s", host);
+		g_prio[g_nprio].port = (uint16_t)p;
+		g_nprio++;
+	}
+	fclose(fp);
+}
+
+static void srv_priority_apply(void)
+{
+	struct stun_srv *ordered;
+	unsigned char *used;
+	int n = 0;
+
+	g_srv_last = 0;
+	if (!g_nservers || !g_nprio)
+		return;
+
+	ordered = calloc((size_t)g_nservers, sizeof(*ordered));
+	used = calloc((size_t)g_nservers, 1);
+	if (!ordered || !used) {
+		free(ordered);
+		free(used);
+		logmsg("cannot apply STUN priority: out of memory");
+		return;
+	}
+
+	for (int p = 0; p < g_nprio; p++) {
+		for (int i = 0; i < g_nservers; i++) {
+			if (!used[i] && g_servers[i].port == g_prio[p].port &&
+			    strcmp(g_servers[i].host, g_prio[p].host) == 0) {
+				ordered[n++] = g_servers[i];
+				used[i] = 1;
+				break;
+			}
+		}
+	}
+	for (int i = 0; i < g_nservers; i++)
+		if (!used[i])
+			ordered[n++] = g_servers[i];
+
+	free(g_servers);
+	g_servers = ordered;
+	g_srv_cap = g_nservers;
+	free(used);
+
+	logmsg("STUN priority applied: %d known, first %s:%u",
+	       g_nprio, g_servers[0].host, g_servers[0].port);
 }
 
 /* ------------------------------------------------------------------ */
@@ -721,6 +915,7 @@ static void nat_detect(void)
 		}
 		if (stun_query_udp(fd, &srv, 0, 1500, &mapped1, &from1,
 				   NULL, NULL, rerr, sizeof(rerr)) == 0) {
+			prio_add(g_servers[i].host, g_servers[i].port);
 			idx = i;
 			break;
 		}
@@ -1945,6 +2140,8 @@ static int load_config(const char *path)
 				g_max_conns = 64;
 		} else if (!strcmp(tok[0], "status_file") && n >= 2) {
 			snprintf(g_status_file, sizeof(g_status_file), "%s", tok[1]);
+		} else if (!strcmp(tok[0], "priority_file") && n >= 2) {
+			snprintf(g_priority_file, sizeof(g_priority_file), "%s", tok[1]);
 		} else if (!strcmp(tok[0], "log_file") && n >= 2) {
 			snprintf(g_log_file, sizeof(g_log_file), "%s", tok[1]);
 		} else if (!strcmp(tok[0], "rule") && n >= 6) {
@@ -2339,6 +2536,7 @@ static int stun_learn_mapping(int fd, struct sockaddr_in *mapped,
 		}
 		if (stun_query_udp(fd, &srv, 0, KEEPALIVE_MS, mapped, NULL,
 				   stray, arg, rerr, sizeof(rerr)) == 0) {
+			prio_add(g_servers[i].host, g_servers[i].port);
 			g_srv_last = i;
 			return 0;
 		}
@@ -2478,6 +2676,8 @@ static void hold_update_mapped(struct rule *r)
 
 	char ip[INET_ADDRSTRLEN];
 	addr_str(&mapped, ip, sizeof(ip));
+	if (r->hold_srv >= 0 && r->hold_srv < g_nservers)
+		prio_add(g_servers[r->hold_srv].host, g_servers[r->hold_srv].port);
 	if (strcmp(r->mapped_ip, ip) || r->mapped_port != ntohs(mapped.sin_port)) {
 		if (r->mapped_port != 0)
 			logmsg("[%s] mapped address changed to %s:%u", r->name, ip,
@@ -2945,6 +3145,7 @@ static void mainloop(void)
 			logmsg("reloading configuration");
 			if (load_config(g_conf_path) == 0) {
 				char err[128];
+				srv_priority_apply();
 				for (int i = 0; i < g_rule_count; i++)
 					if (rule_open(&g_rules[i], err, sizeof(err)) < 0) {
 						logmsg("[%s] %s", g_rules[i].name, err);
@@ -3186,6 +3387,9 @@ int main(int argc, char **argv)
 		fprintf(stderr, "stunpunch: cannot read config %s\n", g_conf_path);
 		return 1;
 	}
+
+	prio_load();
+	srv_priority_apply();
 
 	if (mode_nat_test) {
 		nat_detect();
