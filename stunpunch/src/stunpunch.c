@@ -153,15 +153,15 @@ struct natinfo {
 /* globals                                                             */
 /* ------------------------------------------------------------------ */
 
-#define MAX_STUN_SERVERS 8
+#define STUN_SRV_INIT 8
 
 struct stun_srv {
 	char host[256];
 	uint16_t port;
 };
 
-static struct stun_srv g_servers[MAX_STUN_SERVERS];
-static int g_nservers;
+static struct stun_srv *g_servers;
+static int g_nservers, g_srv_cap;
 static int g_srv_last;		/* index of the last server that answered */
 
 static int g_interval = 25;
@@ -939,6 +939,21 @@ static int rule_open(struct rule *r, char *err, size_t errlen)
 	return 0;
 }
 
+static int srv_grow(void)
+{
+	if (g_nservers < g_srv_cap)
+		return 0;
+
+	int cap = g_srv_cap ? g_srv_cap * 2 : STUN_SRV_INIT;
+	struct stun_srv *p = realloc(g_servers, (size_t)cap * sizeof(*p));
+
+	if (!p)
+		return -1;
+	g_servers = p;
+	g_srv_cap = cap;
+	return 0;
+}
+
 static int load_config(const char *path)
 {
 	FILE *fp = fopen(path, "r");
@@ -948,7 +963,9 @@ static int load_config(const char *path)
 		return -1;
 
 	rules_teardown();
-	g_nservers = 0;
+	free(g_servers);
+	g_servers = NULL;
+	g_nservers = g_srv_cap = 0;
 
 	while (fgets(line, sizeof(line), fp)) {
 		char *save = NULL;
@@ -967,7 +984,10 @@ static int load_config(const char *path)
 
 		if ((!strcmp(tok[0], "stun_server") ||
 		     !strcmp(tok[0], "stun_server2")) && n >= 2) {
-			if (g_nservers < MAX_STUN_SERVERS) {
+			if (srv_grow() < 0) {
+				logmsg("config: out of memory for STUN server %s",
+				       tok[1]);
+			} else {
 				struct stun_srv *s = &g_servers[g_nservers];
 				snprintf(s->host, sizeof(s->host), "%s", tok[1]);
 				s->port = (uint16_t)(n >= 3 ? atoi(tok[2]) : 3478);
