@@ -1,0 +1,14 @@
+{
+	"luci-app-stunpunch": {
+		"description": "Grant access to STUN Punch configuration",
+		"read": {
+			"uci": [ "stunpunch" ],
+			"file": {
+				"/var/run/stunpunch/status.json": [ "read" ]
+			}
+		},
+		"write": {
+			"uci": [ "stunpunch" ]
+		}
+	}
+}

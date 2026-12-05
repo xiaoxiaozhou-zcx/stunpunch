@@ -1,0 +1,3 @@
+*.o
+stunpunchd
+tests/test_stun

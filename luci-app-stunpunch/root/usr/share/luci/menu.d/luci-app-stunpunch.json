@@ -1,0 +1,40 @@
+{
+	"admin/services/stunpunch": {
+		"title": "STUN Punch",
+		"order": 55,
+		"action": {
+			"type": "firstchild"
+		},
+		"depends": {
+			"acl": [ "luci-app-stunpunch" ],
+			"uci": { "stunpunch": true }
+		}
+	},
+
+	"admin/services/stunpunch/status": {
+		"title": "Status",
+		"order": 1,
+		"action": {
+			"type": "view",
+			"path": "stunpunch/status"
+		}
+	},
+
+	"admin/services/stunpunch/rules": {
+		"title": "Punch Rules",
+		"order": 2,
+		"action": {
+			"type": "view",
+			"path": "stunpunch/rules"
+		}
+	},
+
+	"admin/services/stunpunch/settings": {
+		"title": "Settings",
+		"order": 3,
+		"action": {
+			"type": "view",
+			"path": "stunpunch/settings"
+		}
+	}
+}

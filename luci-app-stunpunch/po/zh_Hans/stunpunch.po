@@ -1,0 +1,162 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: luci-app-stunpunch\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-05 12:00+0800\n"
+"PO-Revision-Date: 2026-12-05 12:00+0800\n"
+"Last-Translator: stunpunch\n"
+"Language-Team: Chinese (Simplified)\n"
+"Language: zh_Hans\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "STUN Punch"
+msgstr "STUN 穿透"
+
+msgid "Status"
+msgstr "状态"
+
+msgid "Punch Rules"
+msgstr "穿透规则"
+
+msgid "Settings"
+msgstr "设置"
+
+msgid "Keeps the NAT mapping alive via STUN and relays traffic from the external port to your LAN service. Works only behind cone NAT; Symmetric NAT cannot be punched."
+msgstr "通过 STUN 保活 NAT 映射，并把公网端口的流量转发到内网服务。仅在锥形 NAT 下有效；对称型 NAT 无法穿透。"
+
+msgid "Loading..."
+msgstr "加载中..."
+
+msgid "Daemon is not running or no status available. Check that the service is enabled in Settings."
+msgstr "守护进程未运行或暂无状态。请先在“设置”中启用服务。"
+
+msgid " Warning: Symmetric NAT detected. STUN punching usually does NOT work in this network."
+msgstr " 警告：检测到对称型 NAT，STUN 穿透在此网络下通常无效。"
+
+msgid " Warning: UDP is blocked on this network."
+msgstr " 警告：此网络的 UDP 已被拦截。"
+
+msgid "NAT type: %s"
+msgstr "NAT 类型：%s"
+
+msgid "Public IP: %s"
+msgstr "公网 IP：%s"
+
+msgid "Updated: %s"
+msgstr "更新时间：%s"
+
+msgid "Rule"
+msgstr "规则"
+
+msgid "Protocol"
+msgstr "协议"
+
+msgid "Channel Port"
+msgstr "通道端口"
+
+msgid "External Address"
+msgstr "公网地址"
+
+msgid "LAN Target"
+msgstr "内网目标"
+
+msgid "Uptime"
+msgstr "运行时长"
+
+msgid "Traffic (in/out)"
+msgstr "流量（入/出）"
+
+msgid "Online"
+msgstr "在线"
+
+msgid "Offline"
+msgstr "离线"
+
+msgid "No punch rules configured yet. Add one in the Punch Rules tab."
+msgstr "还没有配置穿透规则，请到“穿透规则”标签页添加。"
+
+msgid "STUN Punch - Punch Rules"
+msgstr "STUN 穿透 - 穿透规则"
+
+msgid "Each rule punches one channel through the NAT and (optionally) relays it to a LAN service. The channel port must be unused and is recommended to be above 10240."
+msgstr "每条规则打通一条 NAT 通道，并可选地把流量转发到内网服务。通道端口必须未被占用，建议大于 10240。"
+
+msgid "Rules"
+msgstr "规则"
+
+msgid "Enabled"
+msgstr "启用"
+
+msgid "Rule Name"
+msgstr "规则名称"
+
+msgid "Punch Type"
+msgstr "穿透类型"
+
+msgid "UDP punching is reliable. TCP punching needs cone NAT and is experimental."
+msgstr "UDP 穿透稳定可靠；TCP 穿透需要锥形 NAT，属于实验性功能。"
+
+msgid "Channel Listen Port"
+msgstr "穿透通道监听端口"
+
+msgid "Local port used to hold the NAT mapping."
+msgstr "用于保持 NAT 映射的本地端口。"
+
+msgid "Built-in Port Forwarding"
+msgstr "内置端口转发"
+
+msgid "Relay the punched channel to the LAN target below. Disable if you handle forwarding yourself."
+msgstr "把穿透通道的流量转发到下面的内网目标。如需自行处理转发请关闭。"
+
+msgid "LAN Target IP"
+msgstr "内网目标 IP"
+
+msgid "LAN Target Port"
+msgstr "内网目标端口"
+
+msgid "Bind Source IP (optional)"
+msgstr "绑定源 IP（可选）"
+
+msgid "For multi-WAN / multi-PPPoE setups. Leave empty for normal use."
+msgstr "多拨/多线路环境使用，普通用户留空。"
+
+msgid "Bind Interface (optional)"
+msgstr "绑定网卡（可选）"
+
+msgid "Bind the channel to a specific interface. Leave empty for normal use."
+msgstr "把通道绑定到指定网卡，普通用户留空。"
+
+msgid "Channel Liveness Check"
+msgstr "通道有效性检测"
+
+msgid "Automatically re-punch the channel when the mapping is lost."
+msgstr "映射失效时自动重新打通通道。"
+
+msgid "STUN Punch - Settings"
+msgstr "STUN 穿透 - 设置"
+
+msgid "Global settings for the STUN traversal daemon."
+msgstr "STUN 穿透守护进程的全局设置。"
+
+msgid "Enable STUN Punch"
+msgstr "启用 STUN 穿透"
+
+msgid "STUN Servers"
+msgstr "STUN 服务器"
+
+msgid "STUN servers used to hold mappings and detect the NAT type, tried in order."
+msgstr "用于保活映射和检测 NAT 类型的 STUN 服务器，按顺序尝试。"
+
+msgid "Keepalive Interval (seconds)"
+msgstr "保活间隔（秒）"
+
+msgid "How often the NAT mapping is refreshed. Lower values are more stable but use more traffic."
+msgstr "NAT 映射刷新频率。越小越稳定，但流量消耗略高。"
+
+msgid "Auto Firewall"
+msgstr "自动放行防火墙"
+
+msgid "Automatically accept the discovered external port on WAN (fw4/nftables)."
+msgstr "自动在 WAN 侧放行探测到的公网端口（fw4/nftables）。"
