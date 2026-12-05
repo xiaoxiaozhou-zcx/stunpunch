@@ -114,10 +114,14 @@ jobs:
         run: |
           set -eu
           mkdir -p output
-          find sdk/bin/packages -name '*.apk' -o -name '*.ipk' | while read -r f; do
-            cp "$f" "output/${TARGET_NAME}-$(basename "$f")"
-          done
+          # only the plugin's own packages; the SDK also builds luci-base
+          # dependencies into bin/packages, which must not be shipped
+          find sdk/bin/packages -type f \( -name '*stunpunch*.apk' -o -name '*stunpunch*.ipk' \) \
+            | while read -r f; do
+                cp "$f" "output/${TARGET_NAME}-$(basename "$f")"
+              done
           ls -l output
+          [ -n "$(ls -A output)" ] || { echo "no stunpunch packages found"; exit 1; }
         env:
           TARGET_NAME: ${{ steps.sdk.outputs.target_name }}
 
