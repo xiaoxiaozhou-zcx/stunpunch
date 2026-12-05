@@ -200,6 +200,18 @@ msgstr "%d 分钟前"
 msgid "%d hours ago"
 msgstr "%d 小时前"
 
+msgid "%d seconds"
+msgstr "%d 秒"
+
+msgid "%d minutes"
+msgstr "%d 分钟"
+
+msgid "%d hours %d minutes"
+msgstr "%d 小时 %d 分钟"
+
+msgid "%d days %d hours"
+msgstr "%d 天 %d 小时"
+
 msgid "Restart"
 msgstr "重启"
 

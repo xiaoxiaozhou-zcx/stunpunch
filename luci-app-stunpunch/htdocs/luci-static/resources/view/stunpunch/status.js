@@ -46,6 +46,22 @@ function fmtAgo(ts) {
 	return _('%d days ago').format(Math.floor(d / 86400));
 }
 
+function fmtDuration(sec) {
+	sec = Math.max(0, parseInt(sec, 10) || 0);
+
+	var days = Math.floor(sec / 86400);
+	var hours = Math.floor((sec % 86400) / 3600);
+	var mins = Math.floor((sec % 3600) / 60);
+
+	if (days)
+		return _('%d days %d hours').format(days, hours);
+	if (hours)
+		return _('%d hours %d minutes').format(hours, mins);
+	if (mins)
+		return _('%d minutes').format(mins);
+	return _('%d seconds').format(sec);
+}
+
 function stateBadge(state) {
 	switch (state) {
 	case 'ok':
@@ -150,7 +166,7 @@ function renderSummary(status) {
 		infoRow(_('Virtual memory:'), fmtKb(system.vsz_kb)),
 		infoRow(_('Concurrent connections:'), '%d TCP / %d UDP'.format(tcp, udp)),
 		infoRow(_('Cumulative traffic:'), '%s in / %s out'.format(fmtBytes(totalIn), fmtBytes(totalOut))),
-		infoRow(_('Uptime:'), fmtAgo(status.time - (status.uptime || 0)))
+		infoRow(_('Uptime:'), fmtDuration(status.uptime || 0))
 	]);
 
 	var right = summaryCard(_('Network Addresses and Statistics'), [
