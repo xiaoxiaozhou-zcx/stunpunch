@@ -133,6 +133,8 @@ stunpunchd -c ... --nat-test --json                 # 机器可读
 
 **Q: 防火墙规则残留？** 规则以 `stunpunch_<端口>_<协议>` 命名写入 `/etc/config/firewall`，停服或下次启动都会先清理；也可以在“设置”里关闭自动放行自己管理。
 
+**Q: 老固件（iptables/fw3）能用吗？** 自动放行是写 UCI 规则交给 **fw4（nftables）** 执行的，25.12 默认就是 fw4；fw3/iptables 环境不会自动放行，需要自己开放通道端口。
+
 **Q: 为什么 TCP 是实验性？** TCP 打洞依赖 NAT 对出站连接的映射保持与 `SO_REUSEPORT` 行为，不同固件差异较大，且需要保活连接持续存在。
 
 ## 协议
@@ -153,7 +155,7 @@ GPL-3.0-or-later。思路参考 [Lucky](https://github.com/gdy666/lucky)，本�
 - NAT classification: full cone / restricted cone / symmetric / no NAT / blocked
 - UDP channel: keepalive plus built-in relay with per-peer sockets
 - TCP channel (experimental): `SO_REUSEPORT` listener plus a hold connection
-- Automatic firewall rules through UCI, surviving `fw4 reload` and removed on stop
+- Automatic firewall rules through UCI, executed by **fw4 (nftables)**, surviving `fw4 reload` and removed on stop
 - LuCI: status (live address, traffic, log, one-click NAT test), rules, settings
 - Per-rule source IP / interface binding for multi-WAN setups
 - procd supervision, log rotation, retry on failure
