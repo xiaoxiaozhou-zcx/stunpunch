@@ -12,6 +12,7 @@ set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC="$HERE/../stunpunch/src/stunpunch.c"
+FAKE_IP=192.0.2.10   # TEST-NET-2: a public-looking address for NAT simulations
 WORK="$HERE/.tmp"
 PASS=0
 FAIL=0
@@ -40,7 +41,9 @@ rm -rf "$WORK"
 mkdir -p "$WORK"
 
 say "== build =="
-gcc -Wall -Wextra -O2 -std=gnu11 -o "$WORK/stunpunchd" "$SRC" || exit 1
+# stunpunch.c references the integrated edge gateway entry points; use the
+# dependency-free test stubs instead of linking the full edge stack.
+gcc -Wall -Wextra -O2 -std=gnu11 -o "$WORK/stunpunchd" "$SRC" "$HERE/edge_stub.c" || exit 1
 check 0 "compile stunpunch.c"
 
 BIN="$WORK/stunpunchd"
@@ -54,11 +57,11 @@ start() { # start <logfile> <command...>
 # ------------------------------------------------------------------
 say ""
 say "== NAT type detection =="
-start "$WORK/mock1.log" python3 "$HERE/mock_stun.py" --port 34780
+start "$WORK/mock1.log" python3 "$HERE/mock_stun.py" --host 127.0.0.2 --port 34780
 sleep 0.5
 
 cat >"$WORK/nat-none.conf" <<EOF
-stun_server 127.0.0.1 34780
+stun_server 127.0.0.2 34780
 log_file $WORK/nat-none.log
 EOF
 out=$("$BIN" -c "$WORK/nat-none.conf" --nat-test)
@@ -67,7 +70,7 @@ echo "$out" | grep -q "无 NAT"
 check $? "loopback without NAT is reported as 'no NAT'"
 
 # full cone: fake external port + CHANGE-REQUEST answered from 127.0.0.2
-start "$WORK/mock2.log" python3 "$HERE/mock_stun.py" --port 34781 --fake-port 40001
+start "$WORK/mock2.log" python3 "$HERE/mock_stun.py" --port 34781 --fake-port 40001 --fake-ip "$FAKE_IP"
 sleep 0.5
 cat >"$WORK/nat-full.conf" <<EOF
 stun_server 127.0.0.1 34781
@@ -79,7 +82,7 @@ echo "$out" | grep -q "全锥形"
 check $? "full cone NAT detected via CHANGE-REQUEST"
 
 # cone: server ignores CHANGE-REQUEST
-start "$WORK/mock3.log" python3 "$HERE/mock_stun.py" --port 34782 --fake-port 40001 --no-change
+start "$WORK/mock3.log" python3 "$HERE/mock_stun.py" --port 34782 --fake-port 40001 --fake-ip "$FAKE_IP" --no-change
 sleep 0.5
 cat >"$WORK/nat-cone.conf" <<EOF
 stun_server 127.0.0.1 34782
@@ -91,8 +94,8 @@ echo "$out" | grep -q "受限"
 check $? "restricted/port-restricted cone reported when CHANGE-REQUEST is unsupported"
 
 # symmetric: two servers report different external ports
-start "$WORK/mock4.log" python3 "$HERE/mock_stun.py" --port 34783 --fake-port 40001
-start "$WORK/mock5.log" python3 "$HERE/mock_stun.py" --port 34784 --fake-port 40002
+start "$WORK/mock4.log" python3 "$HERE/mock_stun.py" --port 34783 --fake-port 40001 --fake-ip "$FAKE_IP"
+start "$WORK/mock5.log" python3 "$HERE/mock_stun.py" --port 34784 --fake-port 40002 --fake-ip "$FAKE_IP"
 sleep 0.5
 cat >"$WORK/nat-sym.conf" <<EOF
 stun_server 127.0.0.1 34783
@@ -107,7 +110,7 @@ python3 -c "import json,sys; json.loads(sys.argv[1])" "$out" 2>/dev/null
 check $? "--nat-test --json produces valid JSON"
 
 # failover: the first entry is dead, the second one must still be used
-start "$WORK/mock6.log" python3 "$HERE/mock_stun.py" --port 34785 --fake-port 41001
+start "$WORK/mock6.log" python3 "$HERE/mock_stun.py" --port 34785 --fake-port 41001 --fake-ip "$FAKE_IP"
 sleep 0.5
 cat >"$WORK/nat-failover.conf" <<EOF
 stun_server 127.0.0.1 1
@@ -122,7 +125,7 @@ check $? "dead STUN entry is skipped in favour of the next server"
 # ------------------------------------------------------------------
 say ""
 say "== UDP traversal rule (keepalive + built-in relay) =="
-start "$WORK/mock7.log" python3 "$HERE/mock_stun.py" --port 34786 --fake-port 41001
+start "$WORK/mock7.log" python3 "$HERE/mock_stun.py" --port 34786 --fake-port 41001 --fake-ip "$FAKE_IP"
 start "$WORK/udpecho.log" python3 "$HERE/echo.py" udp --port 29999
 sleep 0.5
 
@@ -182,7 +185,7 @@ wait "$DPID" 2>/dev/null
 # ------------------------------------------------------------------
 say ""
 say "== UDP mapping-only rule (forward disabled) =="
-start "$WORK/mock8.log" python3 "$HERE/mock_stun.py" --port 34787 --fake-port 41003
+start "$WORK/mock8.log" python3 "$HERE/mock_stun.py" --port 34787 --fake-port 41003 --fake-ip "$FAKE_IP"
 start "$WORK/udpecho2.log" python3 "$HERE/echo.py" udp --port 29997
 sleep 0.5
 
@@ -229,7 +232,7 @@ wait "$NPID" 2>/dev/null
 # ------------------------------------------------------------------
 say ""
 say "== TCP traversal rule (hold connection + built-in relay) =="
-start "$WORK/mock9.log" python3 "$HERE/mock_stun.py" --port 34788 --tcp --fake-port 41002
+start "$WORK/mock9.log" python3 "$HERE/mock_stun.py" --port 34788 --tcp --fake-port 41002 --fake-ip "$FAKE_IP"
 start "$WORK/tcpecho.log" python3 "$HERE/echo.py" tcp --port 29998
 sleep 0.5
 
@@ -306,8 +309,8 @@ while True:
         c.close()
 PYEOF
 start "$WORK/tcp-blackhole.log" python3 "$WORK/tcp-blackhole.py"
-start "$WORK/mock11.log" python3 "$HERE/mock_stun.py" --port 34789 --fake-port 41004 --no-change
-start "$WORK/mock10.log" python3 "$HERE/mock_stun.py" --port 34790 --tcp --fake-port 41003
+start "$WORK/mock11.log" python3 "$HERE/mock_stun.py" --port 34789 --fake-port 41004 --fake-ip "$FAKE_IP" --no-change
+start "$WORK/mock10.log" python3 "$HERE/mock_stun.py" --port 34790 --tcp --fake-port 41003 --fake-ip "$FAKE_IP"
 sleep 0.5
 
 cat >"$WORK/tcp-fallback.conf" <<EOF

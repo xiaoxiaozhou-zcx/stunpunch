@@ -48,10 +48,12 @@ def parse_request(data):
     return txid, change_ip, change_port
 
 
-def build_response(txid, addr, fake_port=None):
+def build_response(txid, addr, fake_port=None, fake_ip=None):
     host, port = addr[0], addr[1]
     if fake_port:
         port = fake_port
+    if fake_ip:
+        host = fake_ip
     ip_int = struct.unpack('!I', socket.inet_aton(host))[0]
     val = struct.pack('!BBHI', 0, 0x01, port ^ (MAGIC >> 16), ip_int ^ MAGIC)
     attr = struct.pack('!HH', 0x0020, len(val)) + val
@@ -65,6 +67,8 @@ def main():
     ap.add_argument('--tcp', action='store_true', help='also serve STUN over TCP')
     ap.add_argument('--fake-port', type=int, default=0,
                     help='report this external port instead of the real one')
+    ap.add_argument('--fake-ip', default='',
+                    help='report this external IP instead of the real source address')
     ap.add_argument('--no-change', action='store_true',
                     help='ignore CHANGE-REQUEST (reply from the same socket)')
     args = ap.parse_args()
@@ -86,8 +90,9 @@ def main():
         tcp.bind((args.host, args.port))
         tcp.listen(16)
 
-    print('mock stun server on %s:%d (fake_port=%d change=%s tcp=%s)'
-          % (args.host, args.port, args.fake_port, not args.no_change, bool(tcp)),
+    print('mock stun server on %s:%d (fake_ip=%s fake_port=%d change=%s tcp=%s)'
+          % (args.host, args.port, args.fake_ip or '-', args.fake_port,
+             not args.no_change, bool(tcp)),
           flush=True)
 
     while True:
@@ -100,7 +105,7 @@ def main():
                 if not req:
                     continue
                 txid, change_ip, change_port = req
-                resp = build_response(txid, addr, args.fake_port)
+                resp = build_response(txid, addr, args.fake_port, args.fake_ip)
                 if (change_ip or change_port) and alt is not None:
                     alt.sendto(resp, addr)
                 else:
@@ -123,7 +128,7 @@ def main():
                 if not req:
                     continue
                 txid, _, _ = req
-                resp = build_response(txid, s.getpeername(), args.fake_port)
+                resp = build_response(txid, s.getpeername(), args.fake_port, args.fake_ip)
                 try:
                     s.sendall(resp)
                 except OSError:
