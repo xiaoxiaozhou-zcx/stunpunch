@@ -11,17 +11,17 @@
 		}
 	},
 
-	"admin/services/stunpunch/status": {
-		"title": "Status",
+	"admin/services/stunpunch/settings": {
+		"title": "设置",
 		"order": 1,
 		"action": {
 			"type": "view",
-			"path": "stunpunch/status"
+			"path": "stunpunch/settings"
 		}
 	},
 
 	"admin/services/stunpunch/rules": {
-		"title": "Punch Rules",
+		"title": "STUN 穿透规则",
 		"order": 2,
 		"action": {
 			"type": "view",
@@ -29,12 +29,39 @@
 		}
 	},
 
-	"admin/services/stunpunch/settings": {
-		"title": "Settings",
-		"order": 3,
+	"admin/services/stunpunch/proxy": {
+		"title": "反向代理",
+		"order": 10,
 		"action": {
 			"type": "view",
-			"path": "stunpunch/settings"
+			"path": "stunpunch/proxy"
+		}
+	},
+
+	"admin/services/stunpunch/portfwd": {
+		"title": "端口转发",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "stunpunch/portfwd"
+		}
+	},
+
+	"admin/services/stunpunch/ddns": {
+		"title": "动态域名",
+		"order": 30,
+		"action": {
+			"type": "view",
+			"path": "stunpunch/ddns"
+		}
+	},
+
+	"admin/services/stunpunch/certs": {
+		"title": "SSL 证书",
+		"order": 40,
+		"action": {
+			"type": "view",
+			"path": "stunpunch/certs"
 		}
 	}
 }

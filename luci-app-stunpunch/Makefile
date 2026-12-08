@@ -2,15 +2,15 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-stunpunch
-PKG_VERSION:=1.2.0
-PKG_RELEASE:=7
+PKG_VERSION:=1.3.1
+PKG_RELEASE:=13
 
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=stunpunch contributors
 
 LUCI_TITLE:=LuCI support for STUN Punch
-LUCI_DESCRIPTION:=Web UI for the stunpunch STUN NAT traversal daemon
-LUCI_DEPENDS:=+stunpunch +luci-base
+LUCI_DESCRIPTION:=Unified Web UI for the STUN Punch NAT traversal daemon and the built-in edge gateway (DDNS, SSL, reverse proxy, port forwarding)
+LUCI_DEPENDS:=+stunpunch +luci-base +rpcd
 LUCI_PKGARCH:=all
 
 # Works both inside the luci feed tree (../../luci.mk) and as a standalone

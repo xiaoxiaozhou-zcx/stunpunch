@@ -6,3 +6,6 @@ __pycache__/
 dist/
 *.apk
 *.ipk
+/etc/
+/lib/
+/usr/

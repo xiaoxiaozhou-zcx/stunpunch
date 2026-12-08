@@ -32,8 +32,8 @@ msgstr "STUN 穿透 - 规则"
 msgid "Global settings for the STUN traversal daemon."
 msgstr "STUN 穿透守护进程的全局设置。"
 
-msgid "Each rule keeps one NAT mapping alive through STUN and relays the discovered public port to a LAN service. Pick a channel port that is not used by anything else, preferably above 10240."
-msgstr "每条规则通过 STUN 保活一个 NAT 映射，并把探测到的公网端口转发到内网服务。通道端口不要与其它服务冲突，建议大于 10240。"
+msgid "Each rule keeps one NAT mapping alive through STUN and relays the discovered public port to a LAN service. Leave the channel port empty to let the UI pick a random free port when saving."
+msgstr "每条规则通过 STUN 保活一个 NAT 映射，并把探测到的公网端口转发到内网服务。通道端口留空时，保存会自动选择一个随机空闲端口。"
 
 msgid "The daemon keeps a NAT mapping alive through STUN and relays traffic from the discovered public port to a LAN service. It only works behind cone NAT; symmetric NAT cannot be punched."
 msgstr "守护进程通过 STUN 保活 NAT 映射，并把公网端口的流量转发到内网服务。仅在锥形 NAT 下有效，对称型 NAT 无法穿透。"
@@ -71,8 +71,8 @@ msgstr "每条规则最大 TCP 连接数"
 msgid "Automatic Firewall Rules"
 msgstr "自动防火墙放行"
 
-msgid "Accept the channel ports in the firewall automatically. The rules are added through UCI and removed again when the service stops."
-msgstr "自动在防火墙中放行通道端口。规则通过 UCI 写入，停服时自动清除。"
+msgid "Accept the channel ports in the firewall automatically. The rules are added through UCI and removed again when the service stops. Kernel DNAT fast path also requires this option."
+msgstr "自动在防火墙中放行通道端口。规则通过 UCI 写入，停服时自动清除。内核 DNAT 快路径也依赖此选项。"
 
 msgid "Enabled"
 msgstr "启用"
@@ -89,14 +89,17 @@ msgstr "UDP 在所有锥形 NAT 下都可用。TCP 穿透为实验性功能，�
 msgid "Channel Port"
 msgstr "通道端口"
 
-msgid "Local port used to hold the mapping; inbound traffic is accepted on this port."
-msgstr "用于保活映射的本地端口，外部流量也从该端口进入。"
+msgid "Local port used to hold the mapping; leave empty to allocate a random free port when saving."
+msgstr "用于保活映射的本地端口；留空时保存会自动分配一个随机空闲端口。"
+
+msgid "Auto"
+msgstr "自动"
 
 msgid "Built-in Relay"
 msgstr "内置转发"
 
-msgid "Relay the channel to the LAN target below. Disable to only expose the mapping."
-msgstr "把通道转发到下面的内网目标；关闭则只暴露映射不转发。"
+msgid "Relay the channel to the LAN target. Disable for kernel DNAT only; the target below is still required for DNAT."
+msgstr "把通道转发到内网目标；关闭后只走内核 DNAT，下面的目标地址仍然必须填写。"
 
 msgid "LAN Target Address"
 msgstr "内网目标地址"
@@ -356,11 +359,41 @@ msgstr "来自本机实际使用记录，不是实时探测。"
 msgid "Automatic Keepalive"
 msgstr "自动保活"
 
-msgid "Start with a 10-second keepalive and measure the UDP/TCP mapping lifetime separately. The interval is then raised to a safe value; the manual interval above is used as a fallback."
-msgstr "启动时先用 10 秒保活，分别探测 UDP/TCP 映射的存活时间，再把间隔调到安全值；上面的手动间隔作为兜底。"
+msgid "Keep the configured manual interval at startup. A separate UDP/TCP probe measures the actual mapping lifetime in the background and only adjusts the interval after a result; the manual value remains the fallback."
+msgstr "启动时按上面的手动间隔保活；后台用独立的 UDP/TCP 探测测量映射实际存活时间，测出结果后才自动调整；手动值仍作为兜底。"
 
 msgid "Keepalive:"
 msgstr "保活间隔："
 
 msgid " (measuring)"
 msgstr "（检测中）"
+
+msgid "Auto probe:"
+msgstr "自动探测："
+
+msgid "testing %d s, survived %d s"
+msgstr "测试 %d 秒，已存活 %d 秒"
+
+msgid "measured %d s (survived %d s)"
+msgstr "测得 %d 秒（存活 %d 秒）"
+
+msgid "off"
+msgstr "关闭"
+
+msgid "Kernel DNAT Fast Path"
+msgstr "内核 DNAT 快路径"
+
+msgid "Let the firewall DNAT the local channel port directly to the LAN target. The daemon keeps STUN and keepalive. Built-in Relay is optional; DNAT works without it. Matches the whole WAN firewall zone, so no Bind Interface is required. Requires a target that resolves to IPv4. Kernel-forwarded traffic is not counted in the per-rule bytes or connection limits."
+msgstr "由防火墙把本地通道端口直接 DNAT 到内网目标。守护进程只保留 STUN 和保活，内置转发是可选项，关闭后 DNAT 仍然工作。按整个 WAN 防火墙区域匹配，不需要绑定接口；目标必须能解析为 IPv4；内核转发的流量不计入规则字节数和连接数限制。"
+
+msgid "Data path"
+msgstr "数据路径"
+
+msgid "Relay"
+msgstr "用户态转发"
+
+msgid "Kernel DNAT: %d"
+msgstr "内核 DNAT：%d 条"
+
+msgid "Kernel DNAT off"
+msgstr "内核 DNAT 未启用"

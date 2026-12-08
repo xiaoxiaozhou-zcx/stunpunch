@@ -32,6 +32,7 @@
  *   status_file <path>
  *   log_file <path>
  *   rule <name> <udp|tcp> <listen_port> <target_host> <target_port>
+ *        <forward> <bind_ip> <bind_device> <upnp> <upnp_ext_port> <fast_path>
  */
 
 #define _GNU_SOURCE
@@ -44,6 +45,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -59,7 +61,16 @@
 #include <time.h>
 #include <unistd.h>
 
-#define STUNPUNCH_VERSION "1.2.0"
+#define STUNPUNCH_VERSION "1.3.0"
+
+#define EDGE_RUN_MARKER     "/var/run/stunpunch/edge.run"
+#define EDGE_CONF_PATH     "/var/run/stunpunch/edge.conf"
+#define EDGE_PID_PATH      "/var/run/stunpunch/edge.pid"
+
+/* Edge gateway entry point, compiled into this daemon. */
+int stunpunch_edge_main(int argc, char **argv);
+void stunpunch_edge_request_stop(void);
+void stunpunch_edge_request_reload(void);
 
 #define STUN_MAGIC          0x2112A442u
 #define STUN_BINDING_REQ    0x0001
@@ -132,6 +143,7 @@ struct rule {
 	int proto;
 	uint16_t listen_port;
 	int forward;		/* relay traffic to the target (1) or only keep the mapping (0) */
+	int fast_path;		/* kernel DNAT handles the data path; daemon keeps STUN/keepalive */
 	char bind_ip[64];	/* optional source address (multi-WAN) */
 	char bind_device[32];	/* optional interface (multi-WAN) */
 	int upnp_enabled;	/* ask the upstream IGD for a port mapping */
@@ -803,6 +815,15 @@ static int stun_query_udp(int fd, const struct sockaddr_in *srv, int change_flag
 							 "STUN response has no mapped port");
 					return -1;
 				}
+				/* Some broken servers echo their own address as the
+				 * mapped address.  Never expose the STUN server as the
+				 * public endpoint of a rule. */
+				if (mapped_tmp.sin_addr.s_addr == srv->sin_addr.s_addr) {
+					if (err)
+						snprintf(err, errlen,
+							 "STUN response maps to the STUN server address");
+					return -1;
+				}
 				if (mapped)
 					*mapped = mapped_tmp;
 				if (resp_from)
@@ -894,6 +915,17 @@ static int stun_query_tcp(int fd, int timeout_ms, struct sockaddr_in *mapped,
 	if (ntohs(mapped_tmp.sin_port) == 0) {
 		if (err)
 			snprintf(err, errlen, "tcp STUN response has no mapped port");
+		return -1;
+	}
+	/* A few TCP STUN endpoints answer with their own address as the
+	 * mapped endpoint.  That is never a usable public mapping for us. */
+	struct sockaddr_in peer;
+	socklen_t plen = sizeof(peer);
+	if (getpeername(fd, (struct sockaddr *)&peer, &plen) == 0 &&
+	    mapped_tmp.sin_addr.s_addr == peer.sin_addr.s_addr) {
+		if (err)
+			snprintf(err, errlen,
+				 "tcp STUN response maps to the STUN server address");
 		return -1;
 	}
 	if (mapped)
@@ -1058,14 +1090,15 @@ static void nat_detect(void)
 /* STUN servers do not expose NAT idle timeouts, so the only reliable  */
 /* way is to measure how long a mapping survives without traffic.  A   */
 /* dedicated UDP/TCP probe socket is used; the traffic-carrying rule   */
-/* keeps using the low startup interval meanwhile.                     */
+/* starts with the configured manual interval and is adjusted only     */
+/* after a probe has produced a result.                                */
 /* ------------------------------------------------------------------ */
 
 #define AUTO_START_INTERVAL 10
 #define AUTO_MIN_INTERVAL   10
 #define AUTO_MAX_INTERVAL   120
 #define AUTO_MAX_GAP        300
-#define AUTO_RECHECK_SECONDS (6 * 3600)
+#define AUTO_RECHECK_SECONDS (3600)
 
 struct auto_probe {
 	int proto;
@@ -1077,6 +1110,7 @@ struct auto_probe {
 	int gap;		/* current idle gap being tested */
 	int last_good;		/* largest gap that kept the same mapping */
 	int measured;		/* resulting keepalive interval */
+	int retries;		/* consecutive probe failures at one gap */
 	uint16_t base_port;	/* mapped port at the start of a cycle */
 	int srv_idx;
 	char server[300];
@@ -1107,7 +1141,8 @@ static void auto_apply_interval(int proto, int interval)
 {
 	time_t now = time(NULL);
 
-	interval = auto_clamp_interval(interval);
+	if (interval < 5)
+		interval = 5;
 	if (proto == PROTO_UDP)
 		g_udp_interval = interval;
 	else
@@ -1131,17 +1166,30 @@ static void auto_probe_close(struct auto_probe *p)
 
 static void auto_probe_finish(struct auto_probe *p, time_t now)
 {
-	int interval = p->last_good > 0 ? p->last_good / 3 : AUTO_MIN_INTERVAL;
+	int manual = g_interval;
+	int detected = p->last_good > 0 ? p->last_good / 2 : AUTO_MIN_INTERVAL;
+	int interval;
 
 	auto_probe_close(p);
-	interval = auto_clamp_interval(interval);
+	detected = auto_clamp_interval(detected);
+	if (manual < 5)
+		manual = 5;
+
+	/* The probe may only raise the keepalive interval above the value
+	 * configured by the user.  A shorter measured lifetime never lowers
+	 * the manual setting; otherwise a noisy probe could shorten the real
+	 * mapping's keepalive and make the punch less stable.  The automatic
+	 * candidate itself is capped by auto_clamp_interval(); the manual
+	 * value is deliberately not capped here so a user value above the
+	 * automatic-range maximum is preserved. */
+	interval = detected > manual ? detected : manual;
 	p->measured = interval;
 	p->state = 2;
 	p->recheck = now + AUTO_RECHECK_SECONDS;
-	/* Apply even when the probe only established a lower bound. */
 	auto_apply_interval(p->proto, interval);
-	logkey("auto keepalive %s: gap %ds, interval %ds (%s)",
-	       p->proto == PROTO_UDP ? "udp" : "tcp", p->last_good, interval,
+	logkey("auto keepalive %s: gap %ds, detected %ds, manual %ds, using %ds (%s)",
+	       p->proto == PROTO_UDP ? "udp" : "tcp", p->last_good, detected,
+	       manual, interval,
 	       p->last_error[0] ? p->last_error : "mapping survived");
 }
 
@@ -1261,6 +1309,7 @@ static void auto_probe_begin(struct auto_probe *p, time_t now)
 	p->gap = 0;
 	p->last_good = 0;
 	p->base_port = 0;
+	p->retries = 0;
 	p->next = now + AUTO_START_INTERVAL;
 	p->server[0] = '\0';
 	p->last_error[0] = '\0';
@@ -1336,9 +1385,17 @@ static void auto_probe_tick(struct auto_probe *p, time_t now)
 	if (rc < 0) {
 		snprintf(p->last_error, sizeof(p->last_error), "%s",
 			 err[0] ? err : "probe failed");
+		/* A single lost UDP response does not prove that the mapping
+		 * expired; give the probe two short retries before concluding. */
+		if (p->proto == PROTO_UDP && p->retries < 2) {
+			p->retries++;
+			p->next = now + 5;
+			return;
+		}
 		auto_probe_finish(p, now);
 		return;
 	}
+	p->retries = 0;
 
 	/* A new public port means the old mapping expired sometime after
 	 * the previous good gap. */
@@ -1373,10 +1430,11 @@ static void auto_keepalive_init(void)
 		return;
 	}
 
-	/* Start the real rules at a safe, short interval; the probes will
-	 * raise it once they have measured the real mapping lifetime. */
-	g_udp_interval = AUTO_START_INTERVAL;
-	g_tcp_interval = AUTO_START_INTERVAL;
+	/* Keep the real rules on the configured manual interval.  The
+	 * probes run at their own short cadence and only change the
+	 * interval once a mapping lifetime has actually been measured;
+	 * the manual value remains the fallback. */
+	g_udp_interval = g_tcp_interval = g_interval;
 	time_t now = time(NULL);
 	if (g_auto_udp.enabled)
 		auto_probe_begin(&g_auto_udp, now);
@@ -2561,6 +2619,8 @@ static int load_config(const char *path)
 				r->upnp_enabled = atoi(tok[9]) ? 1 : 0;
 			if (n >= 11 && strcmp(tok[10], "-") != 0)
 				r->upnp_ext_port = (uint16_t)atoi(tok[10]);
+			if (n >= 12)
+				r->fast_path = atoi(tok[11]) ? 1 : 0;
 			if (r->listen_port && r->target_port)
 				g_rule_count++;
 			else
@@ -2953,6 +3013,18 @@ static void hold_connect(struct rule *r)
 	struct sockaddr_in bindaddr;
 	int tried = 0;
 
+	if (g_nat.tested_at && strcmp(g_nat.type, "none") == 0) {
+		/* The router owns a public address.  The TCP listener itself is
+		 * the public endpoint, so a STUN hold connection is unnecessary
+		 * and a broken TCP STUN server must not invent a fake mapping. */
+		r->state = ST_OK;
+		r->last_error[0] = '\0';
+		r->mapped_ip[0] = '\0';
+		r->mapped_port = 0;
+		r->last_keepalive = time(NULL);
+		return;
+	}
+
 	if (g_nservers <= 0) {
 		snprintf(r->last_error, sizeof(r->last_error),
 			 "no STUN server configured");
@@ -3096,6 +3168,17 @@ static void rule_keepalive_udp(struct rule *r)
 	char err[128];
 	struct sockaddr_in mapped;
 
+	if (g_nat.tested_at && strcmp(g_nat.type, "none") == 0) {
+		/* No NAT: the local listener port is already the public port.
+		 * There is nothing to learn or keep alive through STUN. */
+		r->mapped_ip[0] = '\0';
+		r->mapped_port = 0;
+		r->last_keepalive = time(NULL);
+		r->state = ST_OK;
+		r->last_error[0] = '\0';
+		return;
+	}
+
 	if (stun_learn_mapping(r->fd, &mapped, udp_ingress_cb, r,
 			       err, sizeof(err)) < 0) {
 		snprintf(r->last_error, sizeof(r->last_error), "%s", err);
@@ -3212,10 +3295,11 @@ static void write_status(void)
 {
 	struct sbuf sb;
 	struct status_addrs addrs;
-	char esc[512], wan[64] = "";
+	char esc[512], esc_udp[160], esc_tcp[160], wan[64] = "";
 	time_t now = time(NULL);
-	long rss_kb, vsz_kb;
+	long rss_kb, rss_anon_kb, vsz_kb;
 	int total_tcp = 0, total_udp = 0, upnp_mapped = 0, online = 0;
+	int fast_path_rules = 0;
 	uint64_t total_in = 0, total_out = 0;
 
 	if (!g_status_file[0])
@@ -3227,6 +3311,7 @@ static void write_status(void)
 
 	status_collect_addrs(&addrs);
 	rss_kb = status_proc_kb("VmRSS");
+	rss_anon_kb = status_proc_kb("RssAnon");
 	vsz_kb = status_proc_kb("VmSize");
 
 	for (int i = 0; i < g_rule_count; i++) {
@@ -3239,6 +3324,8 @@ static void write_status(void)
 			online++;
 		if (r->upnp && r->upnp->state == 2)
 			upnp_mapped++;
+		if (r->fast_path)
+			fast_path_rules++;
 	}
 	if (g_nat.public_ip[0])
 		snprintf(wan, sizeof(wan), "%s", g_nat.public_ip);
@@ -3255,8 +3342,8 @@ static void write_status(void)
 	sb_printf(&sb, "  \"uptime\": %lld,\n",
 		  (long long)(now - (g_start_time ? g_start_time : now)));
 	sb_printf(&sb, "  \"pid\": %d,\n", (int)getpid());
-	sb_printf(&sb, "  \"system\": {\"rss_kb\": %ld, \"vsz_kb\": %ld, "
-		  "\"nftables\": %s},\n", rss_kb, vsz_kb,
+	sb_printf(&sb, "  \"system\": {\"rss_kb\": %ld, \"rss_anon_kb\": %ld, "
+		  "\"vsz_kb\": %ld, \"nftables\": %s},\n", rss_kb, rss_anon_kb, vsz_kb,
 		  status_has_nft() ? "true" : "false");
 
 	sb_add(&sb, "  \"network\": {\"ipv4\": [");
@@ -3269,9 +3356,11 @@ static void write_status(void)
 	sb_printf(&sb, "], \"wan\": \"%s\"},\n", esc);
 
 	sb_printf(&sb, "  \"totals\": {\"rules\": %d, \"online\": %d, "
-		  "\"upnp_mapped\": %d, \"tcp_conns\": %d, \"udp_peers\": %d, "
+		  "\"upnp_mapped\": %d, \"fast_path_rules\": %d, "
+		  "\"tcp_conns\": %d, \"udp_peers\": %d, "
 		  "\"bytes_in\": %llu, \"bytes_out\": %llu},\n",
-		  g_rule_count, online, upnp_mapped, total_tcp, total_udp,
+		  g_rule_count, online, upnp_mapped, fast_path_rules,
+		  total_tcp, total_udp,
 		  (unsigned long long)total_in, (unsigned long long)total_out);
 
 	json_escape(esc, sizeof(esc), g_nat.type_text);
@@ -3286,16 +3375,19 @@ static void write_status(void)
 	json_escape(esc, sizeof(esc), g_nat.detail);
 	sb_printf(&sb, "\"detail\": \"%s\"},\n", esc);
 
+	json_escape(esc_udp, sizeof(esc_udp), g_auto_udp.last_error);
+	json_escape(esc_tcp, sizeof(esc_tcp), g_auto_tcp.last_error);
 	sb_printf(&sb, "  \"keepalive\": {\"auto\": %d, \"manual\": %d, "
 		  "\"udp\": {\"interval\": %d, \"state\": \"%s\", \"gap\": %d, "
-		  "\"last_good\": %d, \"server\": \"%s\"}, "
+		  "\"last_good\": %d, \"server\": \"%s\", \"error\": \"%s\"}, "
 		  "\"tcp\": {\"interval\": %d, \"state\": \"%s\", \"gap\": %d, "
-		  "\"last_good\": %d, \"server\": \"%s\"}},\n",
+		  "\"last_good\": %d, \"server\": \"%s\", \"error\": \"%s\"}},\n",
 		  g_auto_keepalive, g_interval, g_udp_interval,
 		  auto_probe_state(&g_auto_udp), g_auto_udp.gap,
-		  g_auto_udp.last_good, g_auto_udp.server,
+		  g_auto_udp.last_good, g_auto_udp.server, esc_udp,
 		  g_tcp_interval, auto_probe_state(&g_auto_tcp),
-		  g_auto_tcp.gap, g_auto_tcp.last_good, g_auto_tcp.server);
+		  g_auto_tcp.gap, g_auto_tcp.last_good, g_auto_tcp.server,
+		  esc_tcp);
 
 	sb_add(&sb, "  \"rules\": [\n");
 	for (int i = 0; i < g_rule_count; i++) {
@@ -3332,16 +3424,17 @@ static void write_status(void)
 		map_hint[0] = '\0';
 		if (r->upnp && r->upnp->state == 2) {
 			/* UPnP already supplied the authoritative mapping. */
+		} else if (g_nat.tested_at && g_nat.public_ip[0] &&
+			   strcmp(g_nat.type, "none") == 0) {
+			/* Public address: no translation, so the listen port is
+			 * directly reachable.  Ignore any bogus STUN mapping. */
+			mapped_ip = g_nat.public_ip;
+			mapped_port = r->listen_port;
+			mapped_via = "direct";
 		} else if (r->proto == PROTO_TCP && mapped_port == 0 &&
 			   g_nat.tested_at && g_nat.public_ip[0]) {
-			if (strcmp(g_nat.type, "none") == 0) {
-				mapped_ip = g_nat.public_ip;
-				mapped_port = r->listen_port;
-				mapped_via = "none";
-			} else {
-				snprintf(map_hint, sizeof(map_hint),
-					 "TCP 映射未知：STUN over TCP 不可用，需手动端口映射或改用 UDP");
-			}
+			snprintf(map_hint, sizeof(map_hint),
+				 "TCP 映射未知：STUN over TCP 不可用，需手动端口映射或改用 UDP");
 		}
 		if (r->upnp && r->upnp->state != 2 &&
 		    r->upnp->last_error[0])
@@ -3354,6 +3447,8 @@ static void write_status(void)
 		sb_printf(&sb, "\"proto\": \"%s\", ",
 			  r->proto == PROTO_TCP ? "tcp" : "udp");
 		sb_printf(&sb, "\"listen_port\": %u, ", r->listen_port);
+		sb_printf(&sb, "\"fast_path\": %s, ",
+			  r->fast_path ? "true" : "false");
 		json_escape(esc, sizeof(esc), r->target_host);
 		sb_printf(&sb, "\"target_host\": \"%s\", \"target_port\": %u, ",
 			  esc, r->target_port);
@@ -3425,15 +3520,68 @@ struct slot {
 	void *b;
 };
 
+/* ------------------------------------------------------------------ */
+/* integrated edge gateway thread                                      */
+/* ------------------------------------------------------------------ */
+
+static pthread_t g_edge_tid;
+static int g_edge_running;
+
+static void *edge_thread_main(void *arg)
+{
+	(void)arg;
+	char *edge_argv[] = {
+		"stunpunch-edge",
+		"-c", (char *)EDGE_CONF_PATH,
+		"-p", (char *)EDGE_PID_PATH,
+		NULL
+	};
+	int rc = stunpunch_edge_main(5, edge_argv);
+
+	if (rc)
+		logkey("edge gateway thread exited with code %d", rc);
+	return NULL;
+}
+
+static void edge_start(void)
+{
+	if (g_edge_running || access(EDGE_RUN_MARKER, R_OK) != 0 ||
+	    access(EDGE_CONF_PATH, R_OK) != 0)
+		return;
+
+	pthread_attr_t attr;
+	pthread_attr_init(&attr);
+	pthread_attr_setstacksize(&attr, 512 * 1024);
+	if (pthread_create(&g_edge_tid, &attr, edge_thread_main, NULL) == 0) {
+		g_edge_running = 1;
+		logkey("edge gateway started in-process");
+	} else {
+		logkey("edge gateway thread could not be started");
+	}
+	pthread_attr_destroy(&attr);
+}
+
+static void edge_stop(void)
+{
+	if (!g_edge_running)
+		return;
+	stunpunch_edge_request_stop();
+	pthread_join(g_edge_tid, NULL);
+	g_edge_running = 0;
+	logkey("edge gateway stopped");
+}
+
 static void on_signal(int sig)
 {
 	switch (sig) {
 	case SIGTERM:
 	case SIGINT:
 		g_flag_exit = 1;
+		stunpunch_edge_request_stop();
 		break;
 	case SIGHUP:
 		g_flag_reload = 1;
+		stunpunch_edge_request_reload();
 		break;
 	case SIGUSR1:
 		g_flag_nat = 1;
@@ -3564,6 +3712,10 @@ static void mainloop(void)
 					}
 				auto_keepalive_init();
 			}
+			if (access(EDGE_RUN_MARKER, R_OK) == 0)
+				edge_start();
+			else
+				edge_stop();
 		}
 		if (g_flag_nat) {
 			g_flag_nat = 0;
@@ -3763,6 +3915,14 @@ int main(int argc, char **argv)
 	const char *conf = NULL;
 	int mode_nat_test = 0, mode_json = 0;
 
+	/* Edge maintenance/CLI commands are handled by the same binary. */
+	if (argc >= 2 &&
+	    (!strcmp(argv[1], "compile") || !strcmp(argv[1], "status") ||
+	     !strcmp(argv[1], "ddns-sync") || !strcmp(argv[1], "acme-issue") ||
+	     !strcmp(argv[1], "acme-renew-all") ||
+	     !strcmp(argv[1], "save-manual-cert") || !strcmp(argv[1], "crypto")))
+		return stunpunch_edge_main(argc, argv);
+
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-c") && i + 1 < argc) {
 			conf = argv[++i];
@@ -3829,7 +3989,9 @@ int main(int argc, char **argv)
 
 	nat_detect();
 	auto_keepalive_init();
+	edge_start();
 	mainloop();
+	edge_stop();
 
 	logkey("stunpunch stopping");
 	rules_teardown();
