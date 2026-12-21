@@ -3,7 +3,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-stunpunch
 PKG_VERSION:=1.3.1
-PKG_RELEASE:=13
+PKG_RELEASE:=14
 
 PKG_LICENSE:=GPL-3.0-or-later
 PKG_MAINTAINER:=stunpunch contributors

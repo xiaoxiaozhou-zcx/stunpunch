@@ -59,7 +59,7 @@ case "$1" in
 						printf '{"ok":true,"action":"stop"}\n'
 						;;
 					acme_renew_all)
-						"$CTL" acme-renew-all
+						"$CTL" acme-renew-start
 						;;
 					clear_logs)
 						"$CTL" clear-logs
@@ -101,7 +101,7 @@ case "$1" in
 				esac
 				fflag="0"
 				case "$force" in 1|true) fflag="1" ;; esac
-				"$CTL" acme-issue "$cid" "$fflag"
+				"$CTL" acme-issue-start "$cid" "$fflag"
 				;;
 			acme_issue_start)
 				read_input_json

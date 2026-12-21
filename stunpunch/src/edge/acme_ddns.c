@@ -249,6 +249,10 @@ static int acme_fetch_nonce(acme_sess_t *s)
 static int acme_signed_post(acme_sess_t *s, const char *url, const char *payload_or_null,
                             bool use_jwk, stunpunch_proxy_http_resp_t *resp)
 {
+	if (!resp)
+		return -1;
+	memset(resp, 0, sizeof(*resp));
+
 	const char *jose_hdr[1] = { "Content-Type: application/jose+json" };
 	for (int attempt = 0; attempt < 2; attempt++) {
 		if (acme_fetch_nonce(s) != 0)
@@ -279,6 +283,7 @@ static int acme_signed_post(acme_sess_t *s, const char *url, const char *payload
 
 		if (resp->status == 400 && resp->body && strstr(resp->body, "badNonce") != NULL && attempt == 0) {
 			stunpunch_proxy_http_resp_free(resp);
+			memset(resp, 0, sizeof(*resp));
 			continue;
 		}
 		return 0;
@@ -465,7 +470,7 @@ static int issue_one_cert_once(struct uci_context *ctx, struct uci_package *pkg,
 		snprintf(acct_pay, sizeof(acct_pay), "{\"termsOfServiceAgreed\":true,\"contact\":[\"mailto:%s\"]}", email);
 	else
 		snprintf(acct_pay, sizeof(acct_pay), "{\"termsOfServiceAgreed\":true}");
-	stunpunch_proxy_http_resp_t aresp;
+	stunpunch_proxy_http_resp_t aresp = {0};
 	acme_signed_post(&sess, sess.new_account, acct_pay, true, &aresp);
 	if (aresp.location[0]) {
 		snprintf(sess.kid, sizeof(sess.kid), "%s", aresp.location);
@@ -638,7 +643,7 @@ static int issue_one_cert_once(struct uci_context *ctx, struct uci_package *pkg,
 		bool valid = false;
 		for (int poll = 0; poll < 20; poll++) {
 			sleep(3);
-			stunpunch_proxy_http_resp_t presp;
+			stunpunch_proxy_http_resp_t presp = {0};
 			acme_signed_post(&sess, authz_urls[i], NULL, false, &presp);
 			const char *st = presp.json ? jget_str(presp.json, "status") : "";
 			if (strcmp(st, "valid") == 0) {
